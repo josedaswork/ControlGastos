@@ -11,6 +11,7 @@ import {
   Bug,
   UploadCloud,
   Download,
+  CalendarDays,
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
 import { Button } from '@/components/ui/button'
@@ -50,6 +51,8 @@ import {
   stageSetMonthFinalized,
   getMonthFinalizedStatuses,
   stageAddIncome,
+  stageAddFixedExpense,
+  getKnownFixedCategories,
   recordCategoryUsage,
 } from '@/lib/sheetsApi'
 import {
@@ -79,6 +82,7 @@ import SetupScreen from '@/components/SetupScreen'
 import DebugLogViewer from '@/components/DebugLogViewer'
 import PushChangesModal from '@/components/PushChangesModal'
 import WeeklyBudgetModal from '@/components/WeeklyBudgetModal'
+import ExpenseCalendarModal from '@/components/ExpenseCalendarModal'
 import {
   getWeekIndexForMonth,
   evaluateWeeklyBudgetState,
@@ -129,6 +133,7 @@ function App() {
   const [showWeeklyBudgetModal, setShowWeeklyBudgetModal] = useState(false)
   const [weeklyBudgetFocus, setWeeklyBudgetFocus] = useState('config')
   const [weeklyBudgetTick, setWeeklyBudgetTick] = useState(0)
+  const [showCalendarModal, setShowCalendarModal] = useState(false)
   const queueRef = useRef([])
   const processingRef = useRef(false)
   const loadIdRef = useRef(0)
@@ -149,7 +154,8 @@ function App() {
     showChartsModal ||
     showPushModal ||
     showDebugModal ||
-    showWeeklyBudgetModal
+    showWeeklyBudgetModal ||
+    showCalendarModal
   )
 
   useEffect(() => {
@@ -224,8 +230,13 @@ function App() {
   monthNameRef.current = monthName
   const currentWeekIndex = getWeekIndexForMonth(selectedMonth, effectiveCurrentMonth)
   const weeklyBudgetState = useMemo(
-    () => evaluateWeeklyBudgetState(monthName, summary, currentWeekIndex),
-    [monthName, summary, currentWeekIndex, weeklyBudgetTick]
+    () => evaluateWeeklyBudgetState(monthName, summary, currentWeekIndex, { expenses, monthIndex: selectedMonth }),
+    [monthName, summary, currentWeekIndex, weeklyBudgetTick, expenses, selectedMonth]
+  )
+
+  const knownFixedCategories = useMemo(
+    () => (showAddModal ? getKnownFixedCategories(monthName) : []),
+    [showAddModal, monthName]
   )
 
   // El widget siempre refleja el mes en curso, aunque se esté viendo otro mes
@@ -463,13 +474,30 @@ function App() {
     if (categories.length === 0) loadCategories()
   }
 
-  const handleAddExpense = (category, amount, type = 'expense') => {
+  const handleAddExpense = (category, amount, type = 'expense', date = null, options = {}) => {
     const cleanCat = String(category || '').trim()
     const numAmount = parseFloat(String(amount).replace(',', '.'))
     if (!cleanCat || isNaN(numAmount) || numAmount <= 0) return
 
     setShowAddModal(false)
     Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
+
+    if (type === 'fixed') {
+      try {
+        const res = stageAddFixedExpense(monthName, cleanCat, numAmount, { active: options?.active !== false })
+        if (res?.summary) setSummary(res.summary)
+        setWeeklyBudgetTick((t) => t + 1)
+        toast.success(`Gasto fijo "${cleanCat}" añadido en local (pendiente de Push)`, {
+          action: {
+            label: 'Ver fijos',
+            onClick: () => setShowFixedExpensesModal(true),
+          },
+        })
+      } catch (err) {
+        toast.error(err?.message || 'No se pudo añadir el gasto fijo')
+      }
+      return
+    }
 
     if (type === 'income') {
       const incCat = cleanCat || 'Euromar'
@@ -481,14 +509,17 @@ function App() {
     }
 
     recordCategoryUsage(cleanCat, 'expense')
-    const res = stageAddExpense(monthName, cleanCat, numAmount)
+    const res = stageAddExpense(monthName, cleanCat, numAmount, date)
     if (res?.summary) setSummary(res.summary)
     if (res?.expenses) setExpenses(res.expenses)
     setCategories((prev) => (prev.includes(cleanCat) ? prev : [...prev, cleanCat]))
     toast.success(`"${cleanCat}" guardado en local (pendiente de Push)`)
 
     if (res?.summary) {
-      const nextBudget = evaluateWeeklyBudgetState(monthName, res.summary, currentWeekIndex)
+      const nextBudget = evaluateWeeklyBudgetState(monthName, res.summary, currentWeekIndex, {
+        expenses: res.expenses,
+        monthIndex: selectedMonth,
+      })
       setWeeklyBudgetTick((t) => t + 1)
       if (nextBudget.enabled && nextBudget.hasOverspendAlert) {
         toast.warning(
@@ -510,7 +541,7 @@ function App() {
     }
   }
 
-  const handleEditExpense = (expense, newCategory, newAmount) => {
+  const handleEditExpense = (expense, newCategory, newAmount, newDate) => {
     setEditingExpense(null)
     const cleanCat = String(newCategory || '').trim()
     const numAmount = parseFloat(String(newAmount).replace(',', '.'))
@@ -518,14 +549,17 @@ function App() {
 
     Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
     recordCategoryUsage(cleanCat, 'expense')
-    const res = stageUpdateExpense(monthName, expense.row, expense.category, expense.amount, cleanCat, numAmount)
+    const res = stageUpdateExpense(monthName, expense.row, expense.category, expense.amount, cleanCat, numAmount, newDate)
     if (res?.summary) setSummary(res.summary)
     if (res?.expenses) setExpenses(res.expenses)
     setCategories((prev) => (prev.includes(cleanCat) ? prev : [...prev, cleanCat]))
     toast.success('Gasto modificado en local (pendiente de Push)')
 
     if (res?.summary) {
-      const nextBudget = evaluateWeeklyBudgetState(monthName, res.summary, currentWeekIndex)
+      const nextBudget = evaluateWeeklyBudgetState(monthName, res.summary, currentWeekIndex, {
+        expenses: res.expenses,
+        monthIndex: selectedMonth,
+      })
       setWeeklyBudgetTick((t) => t + 1)
       if (nextBudget.enabled && nextBudget.hasOverspendAlert) {
         toast.warning(
@@ -583,6 +617,8 @@ function App() {
       mode,
       customAmount,
       weekIndex: currentWeekIndex,
+      expenses,
+      monthIndex: selectedMonth,
     })
     setWeeklyBudgetTick((t) => t + 1)
     toast.success(`Presupuesto semanal de ${monthName} guardado`)
@@ -595,7 +631,10 @@ function App() {
   }
 
   const handleResolveWeeklyRollover = (action) => {
-    const res = resolveWeeklyRollover(monthName, summary, action, currentWeekIndex)
+    const res = resolveWeeklyRollover(monthName, summary, action, currentWeekIndex, {
+      expenses,
+      monthIndex: selectedMonth,
+    })
     if (res?.newSavingsGoal !== null && res?.newSavingsGoal !== undefined) {
       const savRes = stageSetSavingsGoal(monthName, res.newSavingsGoal)
       if (savRes?.summary) setSummary(savRes.summary)
@@ -617,7 +656,8 @@ function App() {
       summary,
       action,
       currentWeekIndex,
-      customGoal
+      customGoal,
+      { expenses, monthIndex: selectedMonth }
     )
     if (res?.newSavingsGoal !== null && res?.newSavingsGoal !== undefined) {
       const savRes = stageSetSavingsGoal(monthName, res.newSavingsGoal)
@@ -990,16 +1030,33 @@ function App() {
             <h2 className="text-sm font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider">
               Gastos Variables
             </h2>
-            {summary?.variableExpenses > 0 && (
-              <motion.span
-                layout
-                initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ opacity: 1, scale: 1 }}
-                className="text-xs font-semibold text-rose-600 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 px-2 py-0.5 rounded-md border border-rose-100 dark:border-rose-800/60"
-              >
-                {fmt(summary.variableExpenses)}
-              </motion.span>
-            )}
+            <div className="flex items-center gap-1.5">
+              {summary?.variableExpenses > 0 && (
+                <motion.span
+                  layout
+                  initial={{ opacity: 0, scale: 0.9 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  className="text-xs font-semibold text-rose-600 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 px-2 py-0.5 rounded-md border border-rose-100 dark:border-rose-800/60"
+                >
+                  {fmt(summary.variableExpenses)}
+                </motion.span>
+              )}
+              {expenses.length > 0 && (
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.92 }}
+                  onClick={() => {
+                    Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
+                    setShowCalendarModal(true)
+                  }}
+                  aria-label="Ver calendario de gastos"
+                  className="flex items-center gap-1 text-xs font-semibold text-primary bg-white dark:bg-slate-900 px-2 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-xs hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <CalendarDays className="h-3.5 w-3.5" />
+                  <span>Calendario</span>
+                </motion.button>
+              )}
+            </div>
           </div>
 
           <ExpenseList
@@ -1084,6 +1141,8 @@ function App() {
           <AddExpenseModal
             categories={categories}
             incomeCategories={incomeCategories}
+            fixedCategories={knownFixedCategories}
+            monthIndex={selectedMonth}
             onCategoriesUpdated={(fresh) => {
               if (fresh?.categories) setCategories(fresh.categories)
               if (fresh?.incomeCategories) setIncomeCategories(fresh.incomeCategories)
@@ -1100,6 +1159,7 @@ function App() {
           <EditExpenseModal
             expense={editingExpense}
             categories={categories}
+            monthIndex={selectedMonth}
             onCategoriesUpdated={(fresh) => {
               if (fresh?.categories) setCategories(fresh.categories)
               if (fresh?.incomeCategories) setIncomeCategories(fresh.incomeCategories)
@@ -1234,6 +1294,7 @@ function App() {
       {/* Charts / Panel de Control Modal */}
       <ChartsModal
         isOpen={showChartsModal}
+        currentMonthIndex={selectedMonth}
         onClose={() => setShowChartsModal(false)}
       />
 
@@ -1251,6 +1312,22 @@ function App() {
             onResolveRollover={handleResolveWeeklyRollover}
             onResolveOverspend={handleResolveWeeklyOverspend}
             onClose={() => setShowWeeklyBudgetModal(false)}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Calendario de gastos por día y categoría */}
+      <AnimatePresence>
+        {showCalendarModal && (
+          <ExpenseCalendarModal
+            month={monthName}
+            monthIndex={selectedMonth}
+            expenses={expenses}
+            onEditExpense={(exp) => {
+              setShowCalendarModal(false)
+              setEditingExpense(exp)
+            }}
+            onClose={() => setShowCalendarModal(false)}
           />
         )}
       </AnimatePresence>

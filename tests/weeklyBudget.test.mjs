@@ -10,6 +10,7 @@ globalThis.localStorage = {
 }
 
 const weeklyBudget = await import('../src/lib/weeklyBudget.js')
+const expenseDates = await import('../src/lib/expenseDates.js')
 
 test('enableOrUpdateWeeklyBudget en modo auto reparte lo restante entre las semanas que quedan', () => {
   localStorage.clear()
@@ -168,4 +169,99 @@ test('exceso de gasto activa hasOverspendAlert y resolveWeeklyOverspend ajusta m
   const stateSettled = weeklyBudget.evaluateWeeklyBudgetState('Agosto', settledSummary, 1)
   assert.equal(stateSettled.hasOverspendAlert, false)
   assert.equal(stateSettled.weekBudget, 260) // asentada en lo gastado esta semana
+})
+
+test('gastos fechados restan de su semana real aunque se registren más tarde', () => {
+  localStorage.clear()
+
+  const base = { income: 2000, fixedExpenses: 800, desiredSavings: 400 }
+  const week3Start = { ...base, variableExpenses: 0, remainingMonth: 800 }
+  weeklyBudget.enableOrUpdateWeeklyBudget('Mayo', week3Start, { mode: 'auto', weekIndex: 3, expenses: [] })
+
+  // Estando en la semana 3 se apunta un gasto de 50€ del día 3 (semana 1) y otro de 30€ del día 16 (semana 3)
+  const expenses = [
+    { row: 13, category: 'Super', amount: 50, date: '2027-05-03' },
+    { row: 14, category: 'Bar', amount: 30, date: '2027-05-16' },
+  ]
+  const summary = { ...base, variableExpenses: 80, remainingMonth: 720 }
+  const state = weeklyBudget.evaluateWeeklyBudgetState('Mayo', summary, 3, { expenses })
+
+  assert.equal(state.tracking, 'exact')
+  assert.equal(state.spentThisWeek, 30)
+  assert.equal(state.weekSpent[1], 50)
+  assert.equal(state.weekSpent[3], 30)
+  assert.equal(state.weekSpent[4], 0)
+})
+
+test('mezcla de gastos con y sin fecha: los sin fecha se estiman desde el inicio de la semana', () => {
+  localStorage.clear()
+
+  const base = { income: 2000, fixedExpenses: 800, desiredSavings: 400 }
+  const oldUndated = [{ row: 13, category: 'Antiguo', amount: 100 }]
+  weeklyBudget.enableOrUpdateWeeklyBudget(
+    'Junio',
+    { ...base, variableExpenses: 100, remainingMonth: 700 },
+    { mode: 'auto', weekIndex: 2, expenses: oldUndated }
+  )
+
+  const expenses = [
+    ...oldUndated,
+    { row: 14, category: 'Sin fecha nuevo', amount: 20 },
+    { row: 15, category: 'Semana 2', amount: 15, date: '2027-06-10' },
+    { row: 16, category: 'Otro mes', amount: 5, date: '2027-07-01' },
+  ]
+  const summary = { ...base, variableExpenses: 140, remainingMonth: 660 }
+  const state = weeklyBudget.evaluateWeeklyBudgetState('Junio', summary, 2, { expenses })
+
+  assert.equal(state.tracking, 'mixed')
+  assert.equal(state.undatedCount, 3) // el de otro mes cuenta como sin fecha
+  // 15€ fechados en semana 2 + 25€ sin fecha añadidos tras activar el presupuesto
+  assert.equal(state.spentThisWeek, 40)
+})
+
+test('sin gastos fechados el cálculo es idéntico al de antes', () => {
+  localStorage.clear()
+
+  const startSummary = { income: 2000, fixedExpenses: 800, variableExpenses: 100, desiredSavings: 300, remainingMonth: 800 }
+  weeklyBudget.enableOrUpdateWeeklyBudget('Julio', startSummary, { mode: 'auto', weekIndex: 1, expenses: [{ row: 13, category: 'A', amount: 100 }] })
+
+  const afterSpend = { ...startSummary, variableExpenses: 160, remainingMonth: 740 }
+  const withExpenses = weeklyBudget.evaluateWeeklyBudgetState('Julio', afterSpend, 1, {
+    expenses: [{ row: 13, category: 'A', amount: 100 }, { row: 14, category: 'B', amount: 60 }],
+  })
+  const withoutExpenses = weeklyBudget.evaluateWeeklyBudgetState('Julio', afterSpend, 1)
+
+  assert.equal(withExpenses.tracking, 'estimated')
+  assert.equal(withExpenses.spentThisWeek, 60)
+  assert.equal(withExpenses.weekBudget, withoutExpenses.weekBudget)
+  assert.equal(withExpenses.spentThisWeek, withoutExpenses.spentThisWeek)
+})
+
+test('la memoria local de fechas se aplica por fila y categoría y respeta la hoja si tiene columna Fecha', () => {
+  localStorage.clear()
+  const ns = 'https://script.google.com/x/exec'
+
+  expenseDates.rememberExpenseDate(ns, 'Enero', 15, { date: '15/01/2027', category: 'Bebidas' })
+  expenseDates.rememberExpenseDate(ns, 'Enero', 16, { date: '2027-01-20', category: 'Ocio' })
+
+  const server = [
+    { row: 15, category: 'bebidas ', amount: 5 },
+    { row: 16, category: 'Super', amount: 9 }, // fila reutilizada en la hoja: no hereda la fecha
+    { row: 17, category: 'Cafe', amount: 2 },
+  ]
+  const merged = expenseDates.attachRememberedDates(ns, 'Enero', server)
+  assert.equal(merged[0].date, '2027-01-15')
+  assert.equal(merged[1].date, undefined)
+  assert.equal(merged[2].date, undefined)
+
+  // La entrada obsoleta de la fila 16 se descarta
+  const again = expenseDates.attachRememberedDates(ns, 'Enero', [{ row: 16, category: 'Ocio', amount: 1 }])
+  assert.equal(again[0].date, undefined)
+
+  // Con columna Fecha en la hoja, la hoja manda (no se completa nada)
+  const authoritative = expenseDates.attachRememberedDates(ns, 'Enero', server, { serverHasDates: true })
+  assert.equal(authoritative[0].date, undefined)
+
+  // Otro spreadsheet (otro año) no comparte memoria
+  assert.equal(expenseDates.attachRememberedDates('otra-url', 'Enero', server)[0].date, undefined)
 })

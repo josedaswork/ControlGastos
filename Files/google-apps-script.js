@@ -1,6 +1,6 @@
 /**
  * ============================================================
- *  Google Apps Script — Backend para Control Gastos App (v4.1.0)
+ *  Google Apps Script — Backend para Control Gastos App (v4.2.0)
  *  Sincronización Segura en Segundo Plano: LockService anti-carrera,
  *  Idempotencia persistente por mutationId, Resultados por tarea en Lote,
  *  Sincronización Total en 1 llamada (Full Sync), Local-First y Checkboxes.
@@ -13,12 +13,17 @@
  *    - Meses Marzo a Diciembre (Con Casillas de Verificación):
  *        Col B (2) / C (3): Ingresos (Fila 10: C10 Total)
  *        Col E (5): Categoría Gasto Fijo
- *        Col F (6): Importe condicional: =IF(G13, 470, 0) (Fila 10: F10 Total)
+ *        Col F (6): Importe condicional: =IF(G13; 24,99; 0) (Fila 10: F10 Total)
+ *                   Se escribe con la sintaxis de la hoja (setFixedAmountFormula).
  *        Col G (7): Casilla de verificación (TRUE / FALSE)
  *        Col I (9) / K (11): Gastos Variables (Fila 10: K10 Total)
  *        Celda I3: Meta de ahorro mensual
- *    - Meses Enero y Febrero (Sin Casillas):
+ *        Col L (12): Fecha del gasto variable (solo en versiones creadas con
+ *                    Files/crear-version-anual.gs; ninguna fórmula la usa)
+ *    - Meses Enero y Febrero 2026 (Sin Casillas):
  *        Col B/C: Ingresos | Col E/F: Gastos Fijos | Col H/J: Gastos Variables
+ *      La estructura se detecta por la cabecera de la fila 12 (isLegacyLayout),
+ *      no por el nombre del mes, así que en 2027 los 12 meses usan la nueva.
  *    - Hojas Anuales:
  *        'Data gráficos', 'Panel de control', 'Plan de Ahorro', '(Categorías)'
  *
@@ -67,7 +72,7 @@ var FIXED_DEFAULT_AMOUNTS = {
   21: 0
 };
 
-var SCRIPT_VERSION = '4.1.0';
+var SCRIPT_VERSION = '4.2.0';
 var IDEM_INDEX_KEY = 'CG_IDEM_KEYS_V1';
 var IDEM_PREFIX = 'IDEM_';
 var MAX_IDEM_KEYS = 140;
@@ -77,7 +82,11 @@ var SCRIPT_CAPABILITIES = {
   idempotency: true,
   taskStatusQuery: true,
   partialBatch: true,
-  scriptLock: true
+  scriptLock: true,
+  /** Fecha opcional por gasto variable (solo hojas con cabecera "Fecha"; ver getDateColumn). */
+  expenseDates: true,
+  /** Acción getVariableExpensesByMonth (gastos variables de los 12 meses en 1 llamada). */
+  variableByMonth: true
 };
 
 /* ---- Control de Concurrencia e Idempotencia ---- */
@@ -316,6 +325,10 @@ function handleRequest(e, isPost) {
         result = getControlPanelData(ss);
         break;
 
+      case 'getVariableExpensesByMonth':
+        result = getVariableExpensesByMonth(ss);
+        break;
+
       case 'pushBatchChanges':
         var batchTasks = [];
         try {
@@ -331,7 +344,7 @@ function handleRequest(e, isPost) {
       case 'addExpense':
         result = withScriptLock(function() {
           return executeIdempotentMutation(mutationId, 'addExpense', params.month, function() {
-            return addExpense(ss, params.month, params.category, parseFloat(String(params.amount).replace(',', '.')));
+            return addExpense(ss, params.month, params.category, parseFloat(String(params.amount).replace(',', '.')), params.date);
           });
         });
         break;
@@ -346,7 +359,8 @@ function handleRequest(e, isPost) {
               params.oldCategory,
               parseFloat(String(params.oldAmount).replace(',', '.')),
               params.newCategory,
-              parseFloat(String(params.newAmount).replace(',', '.'))
+              parseFloat(String(params.newAmount).replace(',', '.')),
+              params.date
             );
           });
         });
@@ -493,9 +507,34 @@ function findSheet(ss, name) {
   return null;
 }
 
+var LEGACY_LAYOUT_CACHE = {};
+
+/**
+ * Estructura antigua (sin casillas, variables en H:J) solo en Enero/Febrero 2026.
+ * Se detecta por la cabecera "Cantidad" de la fila 12 (K12 = nueva, J12 = antigua)
+ * para que las versiones anuales con los 12 meses unificados funcionen igual.
+ */
+function isLegacyLayout(ws) {
+  var key = ws.getSheetId();
+  if (LEGACY_LAYOUT_CACHE.hasOwnProperty(key)) return LEGACY_LAYOUT_CACHE[key];
+
+  var legacy = null;
+  try {
+    var header = ws.getRange(12, 10, 1, 2).getValues()[0]; // J12:K12
+    if (normalizeStr(header[1]) === 'cantidad') legacy = false;
+    else if (normalizeStr(header[0]) === 'cantidad') legacy = true;
+  } catch (_) {}
+
+  if (legacy === null) {
+    var normName = normalizeStr(ws.getName());
+    legacy = (normName === 'enero' || normName === 'febrero');
+  }
+  LEGACY_LAYOUT_CACHE[key] = legacy;
+  return legacy;
+}
+
 function getSheetColumns(ws) {
-  var normName = normalizeStr(ws.getName());
-  var isJanFeb = (normName === 'enero' || normName === 'febrero');
+  var isJanFeb = isLegacyLayout(ws);
 
   var cols = {
     isJanFeb: isJanFeb,
@@ -538,6 +577,143 @@ function isCheckboxLike(rawVal, dispVal) {
     if (tokens.indexOf(values[i]) !== -1) return true;
   }
   return false;
+}
+
+/* ---- Sintaxis de fórmulas según configuración regional ---- */
+
+/** null = sin decidir; true = ';' como separador y ',' decimal (es_ES); false = ',' y '.'. */
+var FORMULA_SEMICOLON = null;
+var FORMULA_SYNTAX_VERIFIED = false;
+var COMMA_DECIMAL_LANGS = ['es', 'ca', 'gl', 'eu', 'de', 'fr', 'it', 'pt', 'nl', 'ru', 'pl', 'tr', 'sv', 'da', 'fi', 'nb', 'no', 'cs', 'sk', 'hu', 'ro', 'el', 'uk', 'id', 'vi'];
+
+function usesSemicolonSyntax(ss) {
+  if (FORMULA_SEMICOLON !== null) return FORMULA_SEMICOLON;
+  var locale = '';
+  try { locale = String(ss.getSpreadsheetLocale() || ''); } catch (_) {}
+  var lang = locale.split(/[_-]/)[0].toLowerCase();
+  // Sin locale legible se asume español (la hoja usa ';' y decimales con ',').
+  FORMULA_SEMICOLON = !lang || COMMA_DECIMAL_LANGS.indexOf(lang) !== -1;
+  return FORMULA_SEMICOLON;
+}
+
+function buildFixedAmountFormula(row, amount, semicolon) {
+  var amt = String(Math.round((parseFloat(amount) || 0) * 100) / 100);
+  return semicolon
+    ? '=IF(G' + row + '; ' + amt.replace('.', ',') + '; 0)'
+    : '=IF(G' + row + ', ' + amt + ', 0)';
+}
+
+/**
+ * Escribe =IF(G<row>; importe; 0) con la sintaxis de la hoja. La primera escritura
+ * de cada ejecución se verifica y, si da #ERROR!, se reintenta con la otra sintaxis.
+ */
+function setFixedAmountFormula(ss, cell, row, amount) {
+  var semicolon = usesSemicolonSyntax(ss);
+  cell.setFormula(buildFixedAmountFormula(row, amount, semicolon));
+  if (FORMULA_SYNTAX_VERIFIED) return;
+
+  SpreadsheetApp.flush();
+  if (String(cell.getDisplayValue()) === '#ERROR!') {
+    FORMULA_SEMICOLON = !semicolon;
+    cell.setFormula(buildFixedAmountFormula(row, amount, FORMULA_SEMICOLON));
+    SpreadsheetApp.flush();
+  }
+  FORMULA_SYNTAX_VERIFIED = String(cell.getDisplayValue()) !== '#ERROR!';
+}
+
+/* ---- Fecha opcional de los gastos variables ---- */
+
+function isDateHeader(value) {
+  return normalizeStr(value) === 'fecha';
+}
+
+/**
+ * Columna de fecha (a la derecha del importe variable) o null si la hoja no la
+ * tiene. En hojas antiguas sin cabecera "Fecha" nunca se lee ni se escribe.
+ */
+function getDateColumn(ws, cols) {
+  var col = cols.variable.amtCol + 1;
+  try {
+    if (col > ws.getMaxColumns()) return null;
+    return isDateHeader(ws.getRange(12, col).getValue()) ? col : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function getSheetTimeZone(ss) {
+  try {
+    return ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone();
+  } catch (_) {
+    return 'Europe/Madrid';
+  }
+}
+
+function pad2(n) {
+  return (n < 10 ? '0' : '') + n;
+}
+
+function isValidYmd(y, m, d) {
+  if (!(y >= 1900 && y <= 2200 && m >= 1 && m <= 12 && d >= 1)) return false;
+  return d <= new Date(y, m, 0).getDate();
+}
+
+/** Valor de celda (Date, número de serie o texto) -> 'YYYY-MM-DD' o null. */
+function toIsoDate(value, tz) {
+  if (value === null || value === undefined || value === '') return null;
+  try {
+    if (Object.prototype.toString.call(value) === '[object Date]') {
+      if (isNaN(value.getTime())) return null;
+      return Utilities.formatDate(value, tz || 'Europe/Madrid', 'yyyy-MM-dd');
+    }
+    if (typeof value === 'number') {
+      // Número de serie de hoja de cálculo (días desde 30/12/1899).
+      if (value < 1 || value > 200000) return null;
+      var base = new Date(Date.UTC(1899, 11, 30));
+      var dt = new Date(base.getTime() + Math.round(value) * 86400000);
+      return dt.getUTCFullYear() + '-' + pad2(dt.getUTCMonth() + 1) + '-' + pad2(dt.getUTCDate());
+    }
+    return parseDateInput(value);
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Acepta 'YYYY-MM-DD' o 'DD/MM/YYYY' (también con '-' o '.'); si no, null. */
+function parseDateInput(value) {
+  if (value === null || value === undefined) return null;
+  var s = String(value).trim();
+  if (!s) return null;
+  var y, m, d, match;
+  if ((match = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:T.*)?$/.exec(s))) {
+    y = +match[1]; m = +match[2]; d = +match[3];
+  } else if ((match = /^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})$/.exec(s))) {
+    d = +match[1]; m = +match[2]; y = +match[3];
+  } else {
+    return null;
+  }
+  return isValidYmd(y, m, d) ? (y + '-' + pad2(m) + '-' + pad2(d)) : null;
+}
+
+/**
+ * Escribe la fecha si la hoja tiene columna "Fecha". `date` undefined = no tocar;
+ * null/'' = vaciar; fecha inválida = no tocar (nunca hace fallar el gasto).
+ */
+function writeExpenseDate(ws, cols, row, date) {
+  if (date === undefined) return { written: false };
+  var col = getDateColumn(ws, cols);
+  if (!col) return { written: false, reason: 'no-date-column' };
+
+  var cell = ws.getRange(row, col);
+  if (date === null || String(date).trim() === '') {
+    cell.clearContent();
+    return { written: true, date: null };
+  }
+  var iso = parseDateInput(date);
+  if (!iso) return { written: false, reason: 'invalid-date' };
+  var parts = iso.split('-');
+  cell.setValue(new Date(+parts[0], +parts[1] - 1, +parts[2]));
+  return { written: true, date: iso };
 }
 
 /**
@@ -713,7 +889,10 @@ function getMonthData(ss, month) {
   var fixedRange = ws.getRange(13, cols.fixed.catCol, MAX_FIXED_ROWS, 3);
   var fixedVals = fixedRange.getValues();
   var fixedForms = fixedRange.getFormulas();
-  var variableVals = ws.getRange(1, cols.variable.catCol, MAX_VARIABLE_ROWS, 3).getValues();
+  var variableVals = ws.getRange(1, cols.variable.catCol, MAX_VARIABLE_ROWS, 4).getValues();
+  // La fecha (4ª columna del bloque) solo existe si la fila 12 tiene la cabecera "Fecha".
+  var hasDateColumn = isDateHeader(variableVals[11][3]);
+  var tz = hasDateColumn ? getSheetTimeZone(ss) : null;
   var loadedBlock = {
     values: fixedVals,
     formulas: fixedForms,
@@ -731,7 +910,12 @@ function getMonthData(ss, month) {
     var vNorm = normalizeStr(vCat);
     if (!vNorm || vNorm.indexOf('total') !== -1 || vNorm.indexOf('subtotal') !== -1) continue;
     if (vCat !== '' || vAmt > 0) {
-      expenses.push({ row: rV + 1, category: vCat || 'General', amount: vAmt });
+      var expense = { row: rV + 1, category: vCat || 'General', amount: vAmt };
+      if (hasDateColumn) {
+        var vDate = toIsoDate(variableVals[rV][3], tz);
+        if (vDate) expense.date = vDate;
+      }
+      expenses.push(expense);
       totalVar += vAmt;
     }
   }
@@ -789,8 +973,41 @@ function getMonthData(ss, month) {
     variableRowsRead: variableScan,
     monthFinalized: monthFinalized,
     totalActiveFixed: Math.round(totalFixed * 100) / 100,
-    hasCheckbox: cols.hasCheckbox
+    hasCheckbox: cols.hasCheckbox,
+    hasDateColumn: hasDateColumn
   };
+}
+
+/**
+ * Gastos variables de los 12 meses en una sola llamada (para el análisis por
+ * categoría de la app). Solo lee el bloque de variables (y la fecha si existe).
+ */
+function getVariableExpensesByMonth(ss) {
+  var months = {};
+  var tz = getSheetTimeZone(ss);
+  for (var m = 0; m < ALL_MONTHS.length; m++) {
+    var ws = findSheet(ss, ALL_MONTHS[m]);
+    if (!ws) continue;
+    var cols = getSheetColumns(ws);
+    var vals = ws.getRange(12, cols.variable.catCol, MAX_VARIABLE_ROWS - 11, 4).getValues();
+    var hasDateColumn = isDateHeader(vals[0][3]);
+    var list = [];
+    for (var i = 1; i < vals.length; i++) {
+      var cat = String(vals[i][0] || '').trim();
+      var amt = parseFloat(String(vals[i][2]).replace(',', '.')) || 0;
+      var norm = normalizeStr(cat);
+      if (!norm || norm.indexOf('total') !== -1 || norm.indexOf('subtotal') !== -1) continue;
+      if (cat === '' && amt <= 0) continue;
+      var item = { row: i + 12, category: cat || 'General', amount: amt };
+      if (hasDateColumn) {
+        var d = toIsoDate(vals[i][3], tz);
+        if (d) item.date = d;
+      }
+      list.push(item);
+    }
+    months[ALL_MONTHS[m]] = { expenses: list, hasDateColumn: hasDateColumn };
+  }
+  return { success: true, months: months, timestamp: new Date().toISOString() };
 }
 
 function getExpenses(ss, month) {
@@ -1023,9 +1240,9 @@ function getCategories(ss) {
 
 function executeBatchTask(ss, action, month, p) {
   if (action === 'addExpense') {
-    return addExpense(ss, month, p.category, parseFloat(String(p.amount).replace(',', '.')));
+    return addExpense(ss, month, p.category, parseFloat(String(p.amount).replace(',', '.')), p.date);
   } else if (action === 'updateExpense') {
-    return updateExpense(ss, month, parseInt(p.row, 10), p.oldCategory, parseFloat(String(p.oldAmount).replace(',', '.')), p.newCategory, parseFloat(String(p.newAmount).replace(',', '.')));
+    return updateExpense(ss, month, parseInt(p.row, 10), p.oldCategory, parseFloat(String(p.oldAmount).replace(',', '.')), p.newCategory, parseFloat(String(p.newAmount).replace(',', '.')), p.date);
   } else if (action === 'deleteExpense') {
     return deleteExpense(ss, month, parseInt(p.row, 10), p.category, parseFloat(String(p.amount).replace(',', '.')));
   } else if (action === 'setFixedExpenseStatus') {
@@ -1176,7 +1393,7 @@ function pushBatchChanges(ss, tasks, batchId) {
  *  MUTACIONES (ESCRITURA RÁPIDA)
  * ================================================================ */
 
-function addExpense(ss, month, category, amount) {
+function addExpense(ss, month, category, amount, date) {
   var cleanCat = String(category || '').trim();
   var parsedAmt = parseFloat(String(amount).replace(',', '.'));
   if (!cleanCat || isNaN(parsedAmt) || parsedAmt <= 0) return { error: 'Datos de gasto inválidos' };
@@ -1208,10 +1425,24 @@ function addExpense(ss, month, category, amount) {
   ws.getRange(nextRow, cols.variable.catCol).setValue(cleanCat);
   ws.getRange(nextRow, cols.variable.amtCol).setValue(parsedAmt);
 
-  return { success: true, row: nextRow, category: cleanCat, amount: parsedAmt };
+  // Sin fecha válida se vacía la celda para no heredar la de un gasto borrado.
+  var dateRes = safeWriteExpenseDate(ws, cols, nextRow, parseDateInput(date));
+
+  var res = { success: true, row: nextRow, category: cleanCat, amount: parsedAmt };
+  if (dateRes.written && dateRes.date) res.date = dateRes.date;
+  return res;
 }
 
-function updateExpense(ss, month, row, oldCategory, oldAmount, newCategory, newAmount) {
+/** La fecha es opcional: cualquier fallo al escribirla nunca invalida el gasto. */
+function safeWriteExpenseDate(ws, cols, row, date) {
+  try {
+    return writeExpenseDate(ws, cols, row, date);
+  } catch (err) {
+    return { written: false, reason: 'error', error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function updateExpense(ss, month, row, oldCategory, oldAmount, newCategory, newAmount, date) {
   var ws = findSheet(ss, month);
   if (!ws) return { error: 'Mes no encontrado: ' + month };
   var cols = getSheetColumns(ws);
@@ -1221,7 +1452,12 @@ function updateExpense(ss, month, row, oldCategory, oldAmount, newCategory, newA
   if (newCategory) ws.getRange(targetRow, cols.variable.catCol).setValue(String(newCategory).trim());
   if (!isNaN(newAmount)) ws.getRange(targetRow, cols.variable.amtCol).setValue(newAmount);
 
-  return { success: true, row: targetRow };
+  // Versiones de la app que no envían `date` no tocan la fecha existente.
+  var dateRes = safeWriteExpenseDate(ws, cols, targetRow, date);
+
+  var res = { success: true, row: targetRow };
+  if (dateRes.written) res.date = dateRes.date;
+  return res;
 }
 
 function deleteExpense(ss, month, row, category, amount) {
@@ -1233,6 +1469,7 @@ function deleteExpense(ss, month, row, category, amount) {
 
   ws.getRange(targetRow, cols.variable.catCol).clearContent();
   ws.getRange(targetRow, cols.variable.amtCol).clearContent();
+  safeWriteExpenseDate(ws, cols, targetRow, null);
 
   return { success: true, row: targetRow };
 }
@@ -1254,7 +1491,7 @@ function setFixedExpenseStatus(ss, month, row, active) {
     if (!curF || (curF.indexOf('IF') === -1 && curF.indexOf('SI') === -1)) {
       var defaultAmt = FIXED_DEFAULT_AMOUNTS[targetRow] || 0;
       var curVal = parseFloat(String(amtCell.getValue()).replace(',', '.')) || defaultAmt;
-      amtCell.setFormula('=IF(G' + targetRow + ', ' + curVal + ', 0)');
+      setFixedAmountFormula(ss, amtCell, targetRow, curVal);
     }
   } else {
     if (!isActive) ws.getRange(targetRow, cols.fixed.amtCol).setValue(0);
@@ -1277,7 +1514,7 @@ function setFixedExpenseAmount(ss, month, row, newAmount, newCategory) {
 
   var amtCell = ws.getRange(targetRow, cols.fixed.amtCol);
   if (cols.hasCheckbox && cols.fixed.checkCol) {
-    amtCell.setFormula('=IF(G' + targetRow + ', ' + numAmount + ', 0)');
+    setFixedAmountFormula(ss, amtCell, targetRow, numAmount);
   } else {
     amtCell.setValue(numAmount);
   }
@@ -1402,7 +1639,7 @@ function repairFixedExpenseFormulas(ss, month, forceAll) {
     for (var r = 13; r <= 12 + MAX_FIXED_ROWS; r++) {
       var amtCell = ws.getRange(r, cols.fixed.amtCol);
       var defaultAmt = FIXED_DEFAULT_AMOUNTS[r] || 0;
-      amtCell.setFormula('=IF(G' + r + ', ' + defaultAmt + ', 0)');
+      setFixedAmountFormula(ss, amtCell, r, defaultAmt);
       repaired++;
     }
   }

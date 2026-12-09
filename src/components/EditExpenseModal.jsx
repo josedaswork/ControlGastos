@@ -5,15 +5,18 @@ import { X, RefreshCw } from 'lucide-react'
 import { motion, useDragControls } from 'motion/react'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
 import { refreshCategoriesFromSheets, getTopRecurringCategories, recordCategoryUsage } from '@/lib/sheetsApi'
+import { normalizeIsoDate } from '@/lib/expenseDates'
+import ExpenseDateField from '@/components/ExpenseDateField'
 import { toast } from 'sonner'
 
 const QUICK_AMOUNTS = [5, 10, 20, 50]
 
-export default function EditExpenseModal({ expense, categories = [], onCategoriesUpdated, onSave, onClose }) {
+export default function EditExpenseModal({ expense, categories = [], monthIndex = new Date().getMonth(), onCategoriesUpdated, onSave, onClose }) {
   const [localCategories, setLocalCategories] = useState(categories)
   const [refreshingCategories, setRefreshingCategories] = useState(false)
   const [category, setCategory] = useState(expense.category)
   const [amount, setAmount] = useState(String(expense.amount))
+  const [date, setDate] = useState(() => normalizeIsoDate(expense.date))
   const [submitting, setSubmitting] = useState(false)
   const dragControls = useDragControls()
 
@@ -58,7 +61,7 @@ export default function EditExpenseModal({ expense, categories = [], onCategorie
     setSubmitting(true)
     recordCategoryUsage(cleanCat, 'expense')
     try {
-      await onSave(expense, cleanCat, parsed)
+      await onSave(expense, cleanCat, parsed, date)
     } finally {
       setSubmitting(false)
     }
@@ -228,6 +231,8 @@ export default function EditExpenseModal({ expense, categories = [], onCategorie
               ))}
             </div>
           </div>
+
+          <ExpenseDateField value={date} onChange={setDate} monthIndex={monthIndex} allowClear />
 
           <div className="pt-2">
             <motion.div whileTap={{ scale: 0.97 }}>

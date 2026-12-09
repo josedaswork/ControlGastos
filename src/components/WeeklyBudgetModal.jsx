@@ -409,6 +409,8 @@ export default function WeeklyBudgetModal({
                     : isPast
                       ? base?.closedBudget ?? base?.budget ?? 0
                       : effectivePreviewWeekly
+                  const realSpent = budgetState?.weekSpent?.[wr.week]
+                  const pastSpent = typeof realSpent === 'number' ? realSpent : base?.closedSpent
                   return (
                     <div
                       key={wr.week}
@@ -440,16 +442,30 @@ export default function WeeklyBudgetModal({
                         )}
                       </div>
                       <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
-                        {isPast && base?.closedSpent !== undefined
-                          ? `${fmt(base.closedSpent)} / ${fmt(shownAmount)}`
+                        {isPast && base && pastSpent !== undefined && pastSpent !== null
+                          ? `${fmt(pastSpent)} / ${fmt(shownAmount)}`
                           : isPast && !base
-                            ? '—'
+                            ? typeof pastSpent === 'number' && pastSpent > 0
+                              ? `${fmt(pastSpent)} gastado`
+                              : '—'
                             : fmt(shownAmount)}
                       </span>
                     </div>
                   )
                 })}
               </div>
+              {budgetState?.tracking === 'exact' && (
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-300 leading-relaxed">
+                  Cálculo exacto: cada gasto resta de la semana de su fecha.
+                </p>
+              )}
+              {budgetState?.tracking === 'mixed' && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Los gastos con fecha restan de su semana real.{' '}
+                  {budgetState.undatedCount} {budgetState.undatedCount === 1 ? 'gasto sin fecha se estima' : 'gastos sin fecha se estiman'}{' '}
+                  según cuándo se registraron.
+                </p>
+              )}
             </div>
           </form>
         </div>

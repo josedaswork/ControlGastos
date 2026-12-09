@@ -1,23 +1,38 @@
 import { useState, useMemo, useRef, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { X, ChevronDown, Check, Tag, TrendingUp, ShoppingBag, RefreshCw } from 'lucide-react'
+import { X, ChevronDown, Check, Tag, TrendingUp, ShoppingBag, RefreshCw, Lock } from 'lucide-react'
 import { motion, AnimatePresence, useDragControls } from 'motion/react'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
 import { refreshCategoriesFromSheets, getTopRecurringCategories, recordCategoryUsage } from '@/lib/sheetsApi'
+import { getDefaultDateForMonth } from '@/lib/expenseDates'
+import ExpenseDateField from '@/components/ExpenseDateField'
 import { toast } from 'sonner'
 
 const EXPENSE_QUICK_AMOUNTS = [5, 10, 20, 50]
+const FIXED_QUICK_AMOUNTS = [10, 20, 50, 100]
 const INCOME_QUICK_AMOUNTS = [50, 100, 200, 500]
+
+const EXPENSE_KINDS = [
+  { value: 'expense', label: 'Gasto Variable', hint: 'Compras del día a día', Icon: ShoppingBag },
+  { value: 'fixed', label: 'Gasto Fijo', hint: 'Cada mes: alquiler, suscripciones…', Icon: Lock },
+]
 
 export default function AddExpenseModal({
   categories = [],
   incomeCategories = [],
+  fixedCategories = [],
+  monthIndex = new Date().getMonth(),
   onCategoriesUpdated,
   onAdd,
   onClose,
 }) {
-  const [type, setType] = useState('expense') // 'expense' | 'income'
+  const [type, setType] = useState('expense') // 'expense' | 'fixed' | 'income'
+  const [expenseKind, setExpenseKind] = useState('expense') // último tipo de gasto elegido
+  const [kindMenuOpen, setKindMenuOpen] = useState(false)
+  const [fixedActive, setFixedActive] = useState(true)
+  const kindMenuRef = useRef(null)
+  const [date, setDate] = useState(() => getDefaultDateForMonth(monthIndex))
   const [localCategories, setLocalCategories] = useState(categories)
   const [localIncomeCategories, setLocalIncomeCategories] = useState(incomeCategories)
   const [refreshingCategories, setRefreshingCategories] = useState(false)
@@ -42,10 +57,14 @@ export default function AddExpenseModal({
     if (type === 'income') {
       return localIncomeCategories
     }
+    if (type === 'fixed') {
+      return fixedCategories
+    }
     return localCategories
-  }, [type, localCategories, localIncomeCategories])
+  }, [type, localCategories, localIncomeCategories, fixedCategories])
 
   const suggestedCategories = useMemo(() => {
+    if (type === 'fixed') return activeCategories.slice(0, 5)
     return getTopRecurringCategories(activeCategories, type, 5)
   }, [activeCategories, type])
 
@@ -75,6 +94,9 @@ export default function AddExpenseModal({
     const handleClick = (e) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
         setOpen(false)
+      }
+      if (kindMenuRef.current && !kindMenuRef.current.contains(e.target)) {
+        setKindMenuOpen(false)
       }
     }
     document.addEventListener('mousedown', handleClick)
@@ -120,16 +142,35 @@ export default function AddExpenseModal({
 
     Haptics.impact({ style: ImpactStyle.Medium }).catch(() => {})
     setSubmitting(true)
-    recordCategoryUsage(effectiveCategory, type)
+    if (type !== 'fixed') recordCategoryUsage(effectiveCategory, type)
     try {
-      await onAdd(effectiveCategory, parsedAmount, type)
+      await onAdd(
+        effectiveCategory,
+        parsedAmount,
+        type,
+        type === 'expense' ? date : null,
+        type === 'fixed' ? { active: fixedActive } : undefined
+      )
     } finally {
       setSubmitting(false)
     }
   }
 
+  const switchType = (next) => {
+    Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
+    if (next !== type) {
+      setCategory('')
+      setSearch('')
+      setOpen(false)
+    }
+    setType(next)
+    if (next !== 'income') setExpenseKind(next)
+  }
+
   const isIncome = type === 'income'
-  const quickList = isIncome ? INCOME_QUICK_AMOUNTS : EXPENSE_QUICK_AMOUNTS
+  const isFixed = type === 'fixed'
+  const currentKind = EXPENSE_KINDS.find((k) => k.value === expenseKind) || EXPENSE_KINDS[0]
+  const quickList = isIncome ? INCOME_QUICK_AMOUNTS : isFixed ? FIXED_QUICK_AMOUNTS : EXPENSE_QUICK_AMOUNTS
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain">
@@ -177,15 +218,21 @@ export default function AddExpenseModal({
 
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2.5">
-              <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${isIncome ? 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400' : 'bg-rose-50 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400'}`}>
-                {isIncome ? <TrendingUp className="w-5 h-5 stroke-[2.2]" /> : <ShoppingBag className="w-5 h-5 stroke-[2.2]" />}
+              <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                isIncome
+                  ? 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400'
+                  : isFixed
+                    ? 'bg-amber-50 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400'
+                    : 'bg-rose-50 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400'
+              }`}>
+                {isIncome ? <TrendingUp className="w-5 h-5 stroke-[2.2]" /> : isFixed ? <Lock className="w-5 h-5 stroke-[2.2]" /> : <ShoppingBag className="w-5 h-5 stroke-[2.2]" />}
               </div>
               <div>
                 <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-                  {isIncome ? 'Nuevo Ingreso' : 'Nuevo Gasto'}
+                  {isIncome ? 'Nuevo Ingreso' : isFixed ? 'Nuevo Gasto Fijo' : 'Nuevo Gasto'}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {isIncome ? 'Se añadirá a la columna de Ingresos' : 'Se añadirá a Gastos Variables'}
+                  {isIncome ? 'Se añadirá a la columna de Ingresos' : isFixed ? 'Se añadirá a Gastos Fijos' : 'Se añadirá a Gastos Variables'}
                 </p>
               </div>
             </div>
@@ -201,47 +248,101 @@ export default function AddExpenseModal({
           </div>
         </div>
 
-        {/* Type Selector (Gasto vs Ingreso) */}
-        <div className="grid grid-cols-2 p-1 bg-slate-100/90 dark:bg-slate-950/70 rounded-2xl mb-4 border border-slate-200/70 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={() => {
-              Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
-              setType('expense')
-              setCategory('')
-              setSearch('')
-            }}
-            className={`py-2 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-              !isIncome
-                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-            }`}
-          >
-            <ShoppingBag className="w-3.5 h-3.5" />
-            <span>Gasto Variable</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
-              setType('income')
-              setCategory('')
-              setSearch('')
-            }}
-            className={`py-2 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-              isIncome
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-            }`}
-          >
-            <TrendingUp className="w-3.5 h-3.5" />
-            <span>Ingreso (+)</span>
-          </button>
+        {/* Type Selector: Gasto (Variable/Fijo con desplegable) vs Ingreso */}
+        <div ref={kindMenuRef} className="relative mb-4">
+          <div className="grid grid-cols-2 p-1 bg-slate-100/90 dark:bg-slate-950/70 rounded-2xl border border-slate-200/70 dark:border-slate-800">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={kindMenuOpen}
+              onClick={() => {
+                if (isIncome) {
+                  switchType(expenseKind)
+                  return
+                }
+                Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
+                setKindMenuOpen((v) => !v)
+              }}
+              className={`py-2 px-2 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                !isIncome
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <currentKind.Icon className={`w-3.5 h-3.5 ${!isIncome && isFixed ? 'text-amber-600 dark:text-amber-400' : ''}`} />
+              <span>{currentKind.label}</span>
+              <ChevronDown className={`w-3.5 h-3.5 opacity-60 transition-transform duration-200 ${kindMenuOpen ? 'rotate-180' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setKindMenuOpen(false)
+                switchType('income')
+              }}
+              className={`py-2 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                isIncome
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <TrendingUp className="w-3.5 h-3.5" />
+              <span>Ingreso (+)</span>
+            </button>
+          </div>
+
+          <AnimatePresence>
+            {kindMenuOpen && (
+              <motion.div
+                role="menu"
+                initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                transition={{ duration: 0.15 }}
+                onPointerDownCapture={(e) => e.stopPropagation()}
+                className="absolute left-0 z-30 mt-1.5 w-[calc(50%+0.25rem)] min-w-[220px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl p-1"
+              >
+                {EXPENSE_KINDS.map((kind) => {
+                  const selected = type === kind.value
+                  const fixedKind = kind.value === 'fixed'
+                  return (
+                    <button
+                      key={kind.value}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      onClick={() => {
+                        setKindMenuOpen(false)
+                        switchType(kind.value)
+                      }}
+                      className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center gap-2.5 transition-colors cursor-pointer ${
+                        selected ? 'bg-slate-100 dark:bg-slate-800' : 'hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <span
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                          fixedKind
+                            ? 'bg-amber-50 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400'
+                            : 'bg-rose-50 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        <kind.Icon className="w-4 h-4" />
+                      </span>
+                      <span className="flex-1 min-w-0">
+                        <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">{kind.label}</span>
+                        <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">{kind.hint}</span>
+                      </span>
+                      {selected && <Check className="w-4 h-4 text-primary shrink-0" />}
+                    </button>
+                  )
+                })}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Banner si no hay categorías cargadas aún en local */}
-          {activeCategories.length === 0 && (
+          {activeCategories.length === 0 && !isFixed && (
             <div className="p-3 bg-amber-50/90 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 rounded-2xl flex items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
               <span className="font-medium">No hay categorías cargadas en local</span>
               <button
@@ -260,25 +361,27 @@ export default function AddExpenseModal({
           <div ref={dropdownRef} className="relative">
             <div className="flex items-center justify-between mb-2">
               <label className="text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
-                {isIncome ? 'Concepto de Ingreso' : 'Categoría del Gasto'}
+                {isIncome ? 'Concepto de Ingreso' : isFixed ? 'Concepto del Gasto Fijo' : 'Categoría del Gasto'}
               </label>
-              <button
-                type="button"
-                onClick={handleRefreshCategories}
-                disabled={refreshingCategories}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold text-primary bg-primary/10 dark:bg-primary/20 hover:bg-primary/20 dark:hover:bg-primary/30 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
-                title="Lee la pestaña de categorías de Google Sheets y las actualiza en local"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${refreshingCategories ? 'animate-spin' : ''}`} />
-                <span>{refreshingCategories ? 'Actualizando...' : 'Actualizar Categorías'}</span>
-              </button>
+              {!isFixed && (
+                <button
+                  type="button"
+                  onClick={handleRefreshCategories}
+                  disabled={refreshingCategories}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold text-primary bg-primary/10 dark:bg-primary/20 hover:bg-primary/20 dark:hover:bg-primary/30 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+                  title="Lee la pestaña de categorías de Google Sheets y las actualiza en local"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshingCategories ? 'animate-spin' : ''}`} />
+                  <span>{refreshingCategories ? 'Actualizando...' : 'Actualizar Categorías'}</span>
+                </button>
+              )}
             </div>
 
             <div className="relative">
               <input
                 ref={inputRef}
                 type="text"
-                placeholder={isIncome ? 'Ej. Euromar, Bizzum, Nómina...' : 'Selecciona o busca categoría...'}
+                placeholder={isIncome ? 'Ej. Euromar, Bizzum, Nómina...' : isFixed ? 'Ej. Alquiler, Gimnasio, Netflix...' : 'Selecciona o busca categoría...'}
                 value={search}
                 onFocus={() => setOpen(true)}
                 onChange={(e) => {
@@ -287,7 +390,7 @@ export default function AddExpenseModal({
                   setOpen(true)
                 }}
                 className={`flex h-12 w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 px-3.5 py-2 pr-10 text-sm font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-950 focus:outline-none focus:ring-2 transition-all ${
-                  isIncome ? 'focus:ring-emerald-500/20 focus:border-emerald-500' : 'focus:ring-primary/20 focus:border-primary'
+                  isIncome ? 'focus:ring-emerald-500/20 focus:border-emerald-500' : isFixed ? 'focus:ring-amber-500/20 focus:border-amber-500' : 'focus:ring-primary/20 focus:border-primary'
                 }`}
               />
               <button
@@ -389,7 +492,8 @@ export default function AddExpenseModal({
                     </div>
                   )}
 
-                  {/* Botón de actualizar categorías dentro del desplegable */}
+                  {/* Botón de actualizar categorías dentro del desplegable (no aplica a gastos fijos) */}
+                  {!isFixed && (
                   <div className="border-t border-slate-100 dark:border-slate-800 p-1.5 bg-slate-50/80 dark:bg-slate-950/90 sticky bottom-0">
                     <button
                       type="button"
@@ -402,6 +506,7 @@ export default function AddExpenseModal({
                       <span>{refreshingCategories ? 'Actualizando...' : 'Actualizar Categorías'}</span>
                     </button>
                   </div>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -422,7 +527,7 @@ export default function AddExpenseModal({
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
                   className={`h-12 text-lg font-bold text-slate-900 dark:text-slate-100 bg-slate-50/70 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 rounded-xl pr-10 focus:bg-white dark:focus:bg-slate-950 ${
-                    isIncome ? 'focus:border-emerald-500 focus:ring-emerald-500/20' : ''
+                    isIncome ? 'focus:border-emerald-500 focus:ring-emerald-500/20' : isFixed ? 'focus:border-amber-500 focus:ring-amber-500/20' : ''
                   }`}
                 />
                 <span className={`absolute right-4 top-1/2 -translate-y-1/2 font-bold text-base ${isIncome ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500'}`}>
@@ -451,6 +556,45 @@ export default function AddExpenseModal({
               </div>
             </div>
 
+            {/* Fecha del gasto (solo gastos variables) */}
+            {type === 'expense' && (
+              <ExpenseDateField value={date} onChange={setDate} monthIndex={monthIndex} />
+            )}
+
+            {/* Gasto fijo: casilla del mes (columna G de la hoja) */}
+            {isFixed && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={fixedActive}
+                onClick={() => {
+                  Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
+                  setFixedActive((v) => !v)
+                }}
+                className="w-full flex items-center justify-between gap-3 p-3 rounded-2xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 text-left cursor-pointer transition-colors"
+              >
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">Activo este mes</span>
+                  <span className="block text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                    {fixedActive
+                      ? 'Marca su casilla y cuenta en el total de Gastos Fijos'
+                      : 'Se añade a la lista desmarcado (no suma al total)'}
+                  </span>
+                </span>
+                <span
+                  className={`relative w-11 h-6 rounded-full shrink-0 transition-colors ${
+                    fixedActive ? 'bg-amber-500' : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <motion.span
+                    layout
+                    transition={{ type: 'spring', stiffness: 500, damping: 32 }}
+                    className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow-sm ${fixedActive ? 'right-0.5' : 'left-0.5'}`}
+                  />
+                </span>
+              </button>
+            )}
+
             {/* Submit button */}
             <div className="pt-2">
               <motion.div whileTap={{ scale: 0.97 }}>
@@ -459,13 +603,15 @@ export default function AddExpenseModal({
                   className={`w-full h-12 rounded-xl text-base font-semibold shadow-md transition-all cursor-pointer ${
                     isIncome
                       ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-600/25'
-                      : 'shadow-primary/25'
+                      : isFixed
+                        ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-amber-600/25'
+                        : 'shadow-primary/25'
                   }`}
                   disabled={submitting || !amount || !isValid}
                 >
                   {submitting
-                    ? (isIncome ? 'Añadiendo ingreso...' : 'Añadiendo gasto...')
-                    : (isIncome ? 'Guardar Ingreso' : 'Guardar Gasto')}
+                    ? (isIncome ? 'Añadiendo ingreso...' : isFixed ? 'Añadiendo gasto fijo...' : 'Añadiendo gasto...')
+                    : (isIncome ? 'Guardar Ingreso' : isFixed ? 'Guardar Gasto Fijo' : 'Guardar Gasto')}
                 </Button>
               </motion.div>
             </div>

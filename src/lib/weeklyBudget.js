@@ -1,7 +1,81 @@
+import { getWeekOfMonth, parseIsoDate } from './expenseDates.js'
+
 const STORAGE_KEY = 'weekly_budget_v1'
+
+const MONTH_NAMES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100
+}
+
+function monthIndexFromName(monthName) {
+  const norm = String(monthName || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+  return MONTH_NAMES.indexOf(norm)
+}
+
+/**
+ * Reparte los gastos con fecha del mes en sus semanas reales.
+ * Los gastos sin fecha (o con fecha de otro mes) quedan como "sin fecha" y se
+ * siguen estimando con el método anterior (instantánea `startSpent`).
+ */
+export function computeDatedWeeklySpending(expenses, monthIndex) {
+  const byWeek = { 1: 0, 2: 0, 3: 0, 4: 0 }
+  let datedTotal = 0
+  let datedCount = 0
+  let undatedTotal = 0
+  let undatedCount = 0
+
+  ;(Array.isArray(expenses) ? expenses : []).forEach((e) => {
+    if (!e) return
+    const amount = parseFloat(String(e.amount ?? 0).replace(',', '.')) || 0
+    const parsed = parseIsoDate(e.date)
+    const week = parsed && parsed.monthIndex === monthIndex ? getWeekOfMonth(e.date) : null
+    if (week) {
+      byWeek[week] += amount
+      datedTotal += amount
+      datedCount++
+    } else {
+      undatedTotal += amount
+      undatedCount++
+    }
+  })
+
+  return {
+    byWeek: { 1: round2(byWeek[1]), 2: round2(byWeek[2]), 3: round2(byWeek[3]), 4: round2(byWeek[4]) },
+    datedTotal: round2(datedTotal),
+    datedCount,
+    undatedTotal: round2(undatedTotal),
+    undatedCount,
+  }
+}
+
+/**
+ * Contexto de cálculo: con gastos fechados, la instantánea `startSpent` solo
+ * mide el gasto SIN fecha y cada gasto fechado suma directamente a su semana.
+ */
+function buildSpendingContext(monthName, summary, options = {}) {
+  const currentVariable = round2(summary?.variableExpenses ?? summary?.variable ?? 0)
+  const monthIndex = Number.isInteger(options.monthIndex) ? options.monthIndex : monthIndexFromName(monthName)
+  const dated =
+    Array.isArray(options.expenses) && monthIndex >= 0
+      ? computeDatedWeeklySpending(options.expenses, monthIndex)
+      : null
+  const exact = Boolean(dated && dated.datedCount > 0)
+  const trackedVariable = exact ? round2(Math.max(0, currentVariable - dated.datedTotal)) : currentVariable
+
+  return {
+    currentVariable,
+    trackedVariable,
+    exact,
+    dated,
+    datedSpentInWeek: (week) => (exact ? dated.byWeek[week] || 0 : 0),
+    tracking: !exact ? 'estimated' : dated.undatedCount > 0 ? 'mixed' : 'exact',
+    undatedCount: dated ? dated.undatedCount : null,
+  }
 }
 
 function safeReadStore() {
@@ -91,21 +165,22 @@ export function computeSummaryRemaining(summary) {
 export function enableOrUpdateWeeklyBudget(
   monthName,
   summary,
-  { mode = 'auto', customAmount = 0, weekIndex = 1 } = {}
+  { mode = 'auto', customAmount = 0, weekIndex = 1, expenses, monthIndex } = {}
 ) {
   const safeWeek = Math.min(4, Math.max(1, Number(weekIndex) || 1))
   const remainingWeeks = Math.max(1, 5 - safeWeek)
-  const currentVariable = round2(summary?.variableExpenses ?? summary?.variable ?? 0)
+  const ctx = buildSpendingContext(monthName, summary, { expenses, monthIndex })
+  const trackedVariable = ctx.trackedVariable
   const remainingMonth = computeSummaryRemaining(summary)
 
   const existing = getWeeklyBudgetConfig(monthName)
   const existingBaseline = existing?.weekBaselines?.[String(safeWeek)]
   const startSpent =
     existing?.enabled && existingBaseline && typeof existingBaseline.startSpent === 'number'
-      ? Math.min(currentVariable, existingBaseline.startSpent)
-      : currentVariable
+      ? Math.min(trackedVariable, existingBaseline.startSpent)
+      : trackedVariable
 
-  const spentThisWeek = round2(Math.max(0, currentVariable - startSpent))
+  const spentThisWeek = round2(ctx.datedSpentInWeek(safeWeek) + Math.max(0, trackedVariable - startSpent))
   const availableFromWeekStart = round2(Math.max(0, remainingMonth + spentThisWeek))
 
   const weeklyBudget =
@@ -136,14 +211,17 @@ export function enableOrUpdateWeeklyBudget(
  * Evalúa el estado del presupuesto semanal para un mes:
  * - Detecta cambio de semana y genera `pendingRollover` si sobró presupuesto sin gastar.
  * - Calcula gasto de la semana actual, sobrante o exceso respecto al presupuesto y meta de ahorro.
+ * - `options.expenses` (opcional): con gastos fechados, cada uno resta de su semana real
+ *   aunque se registre o edite más tarde; los gastos sin fecha se siguen estimando.
  */
-export function evaluateWeeklyBudgetState(monthName, summary, weekIndex = 1) {
+export function evaluateWeeklyBudgetState(monthName, summary, weekIndex = 1, options = {}) {
   const safeWeek = Math.min(4, Math.max(1, Number(weekIndex) || 1))
   const config = getWeeklyBudgetConfig(monthName)
+  const ctx = buildSpendingContext(monthName, summary, options)
 
   const remainingMonth = computeSummaryRemaining(summary)
   const desiredSavings = round2(summary?.desiredSavings ?? 0)
-  const currentVariable = round2(summary?.variableExpenses ?? summary?.variable ?? 0)
+  const currentVariable = ctx.trackedVariable
   const remainingWeeks = Math.max(1, 5 - safeWeek)
   const futureWeeksCount = Math.max(0, 4 - safeWeek)
 
@@ -155,6 +233,8 @@ export function evaluateWeeklyBudgetState(monthName, summary, weekIndex = 1) {
       futureWeeksCount,
       remainingMonth,
       desiredSavings,
+      tracking: ctx.tracking,
+      undatedCount: ctx.undatedCount,
       recommendedWeekly: round2(Math.max(0, remainingMonth) / remainingWeeks),
     }
   }
@@ -176,12 +256,15 @@ export function evaluateWeeklyBudgetState(monthName, summary, weekIndex = 1) {
     const prevBudget = round2(
       prevBaseline.budgetOverride ?? prevBaseline.budget ?? nextConfig.targetWeeklyAmount ?? 0
     )
-    const prevSpent = round2(Math.max(0, currentVariable - (prevBaseline.startSpent || 0)))
+    const prevSpent = round2(
+      ctx.datedSpentInWeek(prevWeek) + Math.max(0, currentVariable - (prevBaseline.startSpent || 0))
+    )
     const prevUnspent = round2(prevBudget - prevSpent)
 
     nextConfig.weekBaselines[String(prevWeek)] = {
       ...prevBaseline,
       closedSpent: prevSpent,
+      closedUndated: round2(Math.max(0, currentVariable - (prevBaseline.startSpent || 0))),
       closedBudget: prevBudget,
       closedAt: Date.now(),
     }
@@ -236,7 +319,8 @@ export function evaluateWeeklyBudgetState(monthName, summary, weekIndex = 1) {
     dirty = true
   }
 
-  const spentThisWeek = round2(Math.max(0, currentVariable - (activeBaseline.startSpent || 0)))
+  const undatedSpentThisWeek = round2(Math.max(0, currentVariable - (activeBaseline.startSpent || 0)))
+  const spentThisWeek = round2(ctx.datedSpentInWeek(safeWeek) + undatedSpentThisWeek)
 
   const weekBudget =
     typeof activeBaseline.budgetOverride === 'number'
@@ -301,6 +385,19 @@ export function evaluateWeeklyBudgetState(monthName, summary, weekIndex = 1) {
     ? round2(Math.max(0, remainingMonth) / remainingWeeks)
     : 0
 
+  // Gasto por semana: exacto para los gastos fechados (aunque la semana ya esté cerrada).
+  const weekSpent = {}
+  ;[1, 2, 3, 4].forEach((w) => {
+    const base = nextConfig.weekBaselines?.[String(w)]
+    if (w === safeWeek) {
+      weekSpent[w] = spentThisWeek
+    } else if (ctx.exact) {
+      weekSpent[w] = round2(ctx.datedSpentInWeek(w) + (w < safeWeek ? base?.closedUndated || 0 : 0))
+    } else {
+      weekSpent[w] = w < safeWeek && typeof base?.closedSpent === 'number' ? base.closedSpent : null
+    }
+  })
+
   return {
     enabled: true,
     mode: nextConfig.mode || 'auto',
@@ -324,6 +421,9 @@ export function evaluateWeeklyBudgetState(monthName, summary, weekIndex = 1) {
     projectedFutureWeeklyBudget,
     projectedFutureWithSavingsReduction,
     weekBaselines: nextConfig.weekBaselines || {},
+    weekSpent,
+    tracking: ctx.tracking,
+    undatedCount: ctx.undatedCount,
     recommendedWeekly: round2(Math.max(0, remainingMonth + spentThisWeek) / remainingWeeks),
   }
 }
@@ -333,8 +433,8 @@ export function evaluateWeeklyBudgetState(monthName, summary, weekIndex = 1) {
  * - action = 'add_to_savings': sube Meta Ahorro en `rollover.unspent` y recalcula semanas restantes
  * - action = 'recalculate_only': deja Meta Ahorro igual y recalcula al alza el presupuesto semanal
  */
-export function resolveWeeklyRollover(monthName, summary, action, weekIndex = 1) {
-  const state = evaluateWeeklyBudgetState(monthName, summary, weekIndex)
+export function resolveWeeklyRollover(monthName, summary, action, weekIndex = 1, options = {}) {
+  const state = evaluateWeeklyBudgetState(monthName, summary, weekIndex, options)
   const rollover = state.pendingRollover
   const cfg = getWeeklyBudgetConfig(monthName)
   if (!cfg || !rollover) return { newSavingsGoal: null, config: cfg }
@@ -398,9 +498,10 @@ export function resolveWeeklyOverspend(
   summary,
   action,
   weekIndex = 1,
-  customSavingsAmount = null
+  customSavingsAmount = null,
+  options = {}
 ) {
-  const state = evaluateWeeklyBudgetState(monthName, summary, weekIndex)
+  const state = evaluateWeeklyBudgetState(monthName, summary, weekIndex, options)
   const cfg = getWeeklyBudgetConfig(monthName)
   if (!cfg) return { newSavingsGoal: null, config: null }
 

@@ -1,27 +1,10 @@
 import { useState, useRef, useCallback } from 'react'
-import { ArrowUpDown, Trash2, Clock, Send, ChevronRight } from 'lucide-react'
+import { ArrowUpDown, Trash2, Clock, Send, ChevronRight, CalendarDays } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
 import { fmt } from '@/lib/utils'
-
-const THEME_PALETTES = [
-  { bg: 'bg-blue-100 dark:bg-blue-950/70', text: 'text-blue-700 dark:text-blue-300', border: 'border-blue-200/60 dark:border-blue-800/60' },
-  { bg: 'bg-emerald-100 dark:bg-emerald-950/70', text: 'text-emerald-700 dark:text-emerald-300', border: 'border-emerald-200/60 dark:border-emerald-800/60' },
-  { bg: 'bg-purple-100 dark:bg-purple-950/70', text: 'text-purple-700 dark:text-purple-300', border: 'border-purple-200/60 dark:border-purple-800/60' },
-  { bg: 'bg-amber-100 dark:bg-amber-950/70', text: 'text-amber-800 dark:text-amber-300', border: 'border-amber-200/60 dark:border-amber-800/60' },
-  { bg: 'bg-rose-100 dark:bg-rose-950/70', text: 'text-rose-700 dark:text-rose-300', border: 'border-rose-200/60 dark:border-rose-800/60' },
-  { bg: 'bg-cyan-100 dark:bg-cyan-950/70', text: 'text-cyan-700 dark:text-cyan-300', border: 'border-cyan-200/60 dark:border-cyan-800/60' },
-  { bg: 'bg-indigo-100 dark:bg-indigo-950/70', text: 'text-indigo-700 dark:text-indigo-300', border: 'border-indigo-200/60 dark:border-indigo-800/60' },
-  { bg: 'bg-teal-100 dark:bg-teal-950/70', text: 'text-teal-700 dark:text-teal-300', border: 'border-teal-200/60 dark:border-teal-800/60' },
-  { bg: 'bg-orange-100 dark:bg-orange-950/70', text: 'text-orange-800 dark:text-orange-300', border: 'border-orange-200/60 dark:border-orange-800/60' },
-  { bg: 'bg-fuchsia-100 dark:bg-fuchsia-950/70', text: 'text-fuchsia-700 dark:text-fuchsia-300', border: 'border-fuchsia-200/60 dark:border-fuchsia-800/60' },
-]
-
-function getCategoryColor(str = '') {
-  let h = 0
-  for (let i = 0; i < str.length; i++) h = str.charCodeAt(i) + ((h << 5) - h)
-  return THEME_PALETTES[Math.abs(h) % THEME_PALETTES.length]
-}
+import { getCategoryColor } from '@/lib/categoryColors'
+import { formatShortDate, getRelativeDayLabel } from '@/lib/expenseDates'
 
 export default function ExpenseList({ expenses, loading, pending = [], sending = [], onEdit, onDelete }) {
   const [reversed, setReversed] = useState(true)
@@ -283,7 +266,18 @@ function SwipeableRow({ expense, onEdit, onDelete }) {
               </span>
             )}
           </div>
-          <p className="text-[11px] text-slate-400 dark:text-slate-500">Toca para editar</p>
+          <p className="text-[11px] text-slate-400 dark:text-slate-500 flex items-center gap-1 truncate">
+            {expense.date ? (
+              <>
+                <CalendarDays className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {getRelativeDayLabel(expense.date) || formatShortDate(expense.date)}
+                </span>
+              </>
+            ) : (
+              'Toca para editar'
+            )}
+          </p>
         </div>
 
         <div className="flex items-center gap-1 flex-shrink-0">

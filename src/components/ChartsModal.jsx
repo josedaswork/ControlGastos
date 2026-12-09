@@ -12,7 +12,8 @@ import {
   Layers,
   BarChart3,
   Calendar,
-  Download
+  Download,
+  Tags,
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
@@ -33,9 +34,11 @@ import { getControlPanelData, getCachedControlPanelData } from '@/lib/sheetsApi'
 import { useTheme } from '@/lib/theme'
 import { fmt } from '@/lib/utils'
 import { toast } from 'sonner'
+import CategoryInsights from '@/components/CategoryInsights'
 
-export default function ChartsModal({ isOpen, onClose }) {
+export default function ChartsModal({ isOpen, onClose, currentMonthIndex }) {
   const { isDark } = useTheme()
+  const [view, setView] = useState('balance') // 'balance' | 'categories'
   const [data, setData] = useState(() => getCachedControlPanelData())
   const [loading, setLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -246,6 +249,35 @@ export default function ChartsModal({ isOpen, onClose }) {
 
           {/* Scrollable Body */}
           <div className="p-2.5 sm:p-4 overflow-y-auto space-y-2.5 sm:space-y-3">
+            {/* Selector de vista: Balance general / Por categoría */}
+            <div className="grid grid-cols-2 p-1 bg-slate-100/90 dark:bg-slate-950/70 rounded-2xl border border-slate-200/70 dark:border-slate-800 sm:max-w-sm">
+              {[
+                { key: 'balance', label: 'Balance', Icon: BarChart3 },
+                { key: 'categories', label: 'Por categoría', Icon: Tags },
+              ].map(({ key, label, Icon }) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
+                    setView(key)
+                  }}
+                  className={`py-2 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    view === key
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            {view === 'categories' ? (
+              <CategoryInsights currentMonthIndex={currentMonthIndex} />
+            ) : (
+            <>
             {/* KPI Summary Strip - Más compacto para no empujar el gráfico hacia abajo en móvil */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2">
               <div className="p-2 sm:p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-100/90 dark:border-emerald-900/60 shadow-2xs">
@@ -652,6 +684,8 @@ export default function ChartsModal({ isOpen, onClose }) {
                 </motion.div>
               )}
             </div>
+            </>
+            )}
           </div>
         </motion.div>
       </div>

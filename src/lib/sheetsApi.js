@@ -1,4 +1,12 @@
 import { isDebugEnabled, startTask, logTask } from './debugLogger.js'
+import {
+  normalizeIsoDate,
+  formatShortDate,
+  rememberExpenseDate,
+  forgetExpenseDate,
+  renameRememberedExpense,
+  attachRememberedDates,
+} from './expenseDates.js'
 
 const STORAGE_KEY = 'sheets_script_url'
 const SPREADSHEET_URL_STORAGE_KEY = 'sheets_spreadsheet_url'
@@ -50,6 +58,38 @@ export function getTaskMutationKey(task) {
   return String(task.mutationId || task.id || '')
 }
 
+/** Memoria local de fechas separada por backend (cada año/hoja tiene su URL de script). */
+export function getExpenseDatesNamespace() {
+  return getScriptUrl() || 'default'
+}
+
+/**
+ * Tras confirmar un Push, asocia la fecha a la fila REAL de la hoja para no
+ * perderla al descargar de nuevo desde hojas sin columna "Fecha".
+ */
+function rememberDateFromConfirmedTask(task, res) {
+  if (!task || !task.month) return
+  const p = task.payload || {}
+  const ns = getExpenseDatesNamespace()
+  const hasDateField = Object.prototype.hasOwnProperty.call(p, 'date')
+
+  if (task.action === 'addExpense') {
+    const row = res?.row
+    if (!row) return
+    if (normalizeIsoDate(p.date)) rememberExpenseDate(ns, task.month, row, { date: p.date, category: p.category })
+    else forgetExpenseDate(ns, task.month, row)
+  } else if (task.action === 'updateExpense') {
+    if (hasDateField) {
+      if (normalizeIsoDate(p.date)) rememberExpenseDate(ns, task.month, p.row, { date: p.date, category: p.newCategory })
+      else forgetExpenseDate(ns, task.month, p.row)
+    } else if (p.newCategory) {
+      renameRememberedExpense(ns, task.month, p.row, p.newCategory)
+    }
+  } else if (task.action === 'deleteExpense') {
+    forgetExpenseDate(ns, task.month, p.row)
+  }
+}
+
 /**
  * Elimina de la cola local ÚNICAMENTE las tareas cuya clave de mutación (mutationId/id)
  * fue confirmada como 'applied' o 'duplicate' Y que no hayan sido editadas localmente
@@ -58,11 +98,14 @@ export function getTaskMutationKey(task) {
 export function applyPushResultsToQueue(submittedTasks = [], serverResults = []) {
   const confirmedKeys = new Set()
   const submittedMutationById = new Map()
+  const submittedByKey = new Map()
 
   ;(Array.isArray(submittedTasks) ? submittedTasks : []).forEach((t) => {
     if (!t) return
     const key = getTaskMutationKey(t)
     if (t.id) submittedMutationById.set(t.id, key)
+    if (key) submittedByKey.set(key, t)
+    if (t.id) submittedByKey.set(String(t.id), t)
   })
 
   ;(Array.isArray(serverResults) ? serverResults : []).forEach((res) => {
@@ -70,6 +113,11 @@ export function applyPushResultsToQueue(submittedTasks = [], serverResults = [])
     if (res.status === 'applied' || res.status === 'duplicate') {
       const mKey = String(res.mutationId || res.id || '')
       if (mKey) confirmedKeys.add(mKey)
+      try {
+        rememberDateFromConfirmedTask(submittedByKey.get(mKey) || submittedByKey.get(String(res.id || '')), res)
+      } catch (err) {
+        console.warn('No se pudo recordar la fecha del gasto:', err)
+      }
     }
   })
 
@@ -507,6 +555,9 @@ export async function getMonthData(month, knownRowCount = null) {
       setCacheEntry('summary_' + month, data.summary)
     }
     if (data?.expenses) {
+      data.expenses = attachRememberedDates(getExpenseDatesNamespace(), month, data.expenses, {
+        serverHasDates: data.hasDateColumn === true,
+      })
       setCacheEntry('expenses_' + month, { expenses: data.expenses, month, lastRow: data.lastRow })
     }
     if (data?.incomes) {
@@ -606,12 +657,13 @@ export function reconcilePendingExpenses(month, serverExpenses = []) {
  *  LOCAL-FIRST STAGING SYSTEM (PILA / PAQUETE PENDIENTE DE PUSH)
  * ================================================================ */
 
-export function stageAddExpense(month, category, amount) {
+export function stageAddExpense(month, category, amount, date = null) {
   const cleanCat = String(category || '').trim()
   const numAmt = parseFloat(String(amount).replace(',', '.'))
   if (!cleanCat || isNaN(numAmt) || numAmt <= 0) {
     throw new Error('Categoría o importe no válido')
   }
+  const isoDate = normalizeIsoDate(date)
 
   // 1. Guardar en gastos locales del mes
   const cachedExp = getCachedExpenses(month) || { expenses: [], month }
@@ -621,6 +673,7 @@ export function stageAddExpense(month, category, amount) {
     category: cleanCat,
     amount: numAmt,
     isLocal: true,
+    ...(isoDate ? { date: isoDate } : {}),
   }
   const updatedExpenses = [...(cachedExp.expenses || []), newExpense]
   setCacheEntry('expenses_' + month, { ...cachedExp, expenses: updatedExpenses })
@@ -662,9 +715,9 @@ export function stageAddExpense(month, category, amount) {
     mutationId: createMutationId('add_exp'),
     action: 'addExpense',
     month,
-    payload: { category: cleanCat, amount: numAmt, localRow },
+    payload: { category: cleanCat, amount: numAmt, localRow, ...(isoDate ? { date: isoDate } : {}) },
     title: 'Añadir gasto',
-    description: `${cleanCat} · ${numAmt.toFixed(2)} €`,
+    description: `${cleanCat} · ${numAmt.toFixed(2)} €${isoDate ? ` · ${formatShortDate(isoDate)}` : ''}`,
     badge: `+${numAmt.toFixed(2)} €`,
     category: cleanCat,
     amount: numAmt,
@@ -675,19 +728,30 @@ export function stageAddExpense(month, category, amount) {
   return { success: true, summary: updatedSummary, expenses: updatedExpenses, expense: newExpense }
 }
 
-export function stageUpdateExpense(month, row, oldCategory, oldAmount, newCategory, newAmount) {
+export function stageUpdateExpense(month, row, oldCategory, oldAmount, newCategory, newAmount, newDate) {
   const cleanCat = String(newCategory || '').trim()
   const numAmt = parseFloat(String(newAmount).replace(',', '.'))
   const oldAmt = parseFloat(String(oldAmount).replace(',', '.')) || 0
+  // undefined = no tocar la fecha; null/'' = quitarla; valor válido = cambiarla
+  const touchDate = newDate !== undefined
+  const isoDate = touchDate ? normalizeIsoDate(newDate) : null
 
   if (!cleanCat || isNaN(numAmt) || numAmt <= 0) {
     throw new Error('Categoría o importe no válido')
   }
 
+  const withDate = (obj) => {
+    if (!touchDate) return obj
+    const next = { ...obj }
+    if (isoDate) next.date = isoDate
+    else delete next.date
+    return next
+  }
+
   // 1. Modificar en gastos locales
   const cachedExp = getCachedExpenses(month) || { expenses: [], month }
   const updatedExpenses = (cachedExp.expenses || []).map((e) =>
-    e.row === row ? { ...e, category: cleanCat, amount: numAmt, isLocal: true } : e
+    e.row === row ? withDate({ ...e, category: cleanCat, amount: numAmt, isLocal: true }) : e
   )
   setCacheEntry('expenses_' + month, { ...cachedExp, expenses: updatedExpenses })
 
@@ -712,11 +776,14 @@ export function stageUpdateExpense(month, row, oldCategory, oldAmount, newCatego
   const updatedQueue = queue.map((t) => {
     if (t.action === 'addExpense' && t.payload?.localRow === row) {
       handled = true
+      const nextPayload = withDate({ ...t.payload, category: cleanCat, amount: numAmt })
+      if (!nextPayload.date) delete nextPayload.date
+      const shownDate = normalizeIsoDate(nextPayload.date)
       return {
         ...t,
         mutationId: createMutationId('add_exp'),
-        payload: { ...t.payload, category: cleanCat, amount: numAmt },
-        description: `${cleanCat} · ${numAmt.toFixed(2)} €`,
+        payload: nextPayload,
+        description: `${cleanCat} · ${numAmt.toFixed(2)} €${shownDate ? ` · ${formatShortDate(shownDate)}` : ''}`,
         badge: `+${numAmt.toFixed(2)} €`,
         category: cleanCat,
         amount: numAmt,
@@ -732,9 +799,16 @@ export function stageUpdateExpense(month, row, oldCategory, oldAmount, newCatego
       mutationId: createMutationId('upd_exp'),
       action: 'updateExpense',
       month,
-      payload: { row, oldCategory, oldAmount, newCategory: cleanCat, newAmount: numAmt },
+      payload: {
+        row,
+        oldCategory,
+        oldAmount,
+        newCategory: cleanCat,
+        newAmount: numAmt,
+        ...(touchDate ? { date: isoDate } : {}),
+      },
       title: 'Modificar gasto',
-      description: `${oldCategory} → ${cleanCat} (${numAmt.toFixed(2)} €)`,
+      description: `${oldCategory} → ${cleanCat} (${numAmt.toFixed(2)} €)${isoDate ? ` · ${formatShortDate(isoDate)}` : ''}`,
       badge: `${numAmt.toFixed(2)} €`,
       category: cleanCat,
       amount: numAmt,
@@ -913,6 +987,73 @@ export function stageSetFixedExpenseAmount(month, row, amount, category = '') {
   savePushQueue([...filteredQueue, task])
 
   return { success: true, summary: updatedSummary, fixedExpenses: updatedExpenses, totalActive: newTotalActive }
+}
+
+/** Nombres de gastos fijos conocidos (del mes y de los demás meses en caché) para sugerencias. */
+export function getKnownFixedCategories(month) {
+  const names = []
+  const push = (c) => {
+    const clean = String(c || '').trim()
+    if (clean && !/^[0-9]+([.,][0-9]+)?$/.test(clean) && !names.includes(clean)) names.push(clean)
+  }
+  ;(getCachedFixedExpenses(month)?.fixedExpenses || []).forEach((fe) => push(fe.category))
+  ALL_MONTHS.forEach((m) => {
+    if (m === month) return
+    const entry = getCacheEntry('fixed_expenses_' + m)
+    ;(entry?.fixedExpenses || []).forEach((fe) => push(fe.category))
+  })
+  return names
+}
+
+export const FIXED_FIRST_ROW = 13
+export const FIXED_LAST_ROW = 32 // Mismo límite que el backend (MAX_FIXED_ROWS = 20)
+
+/** Siguiente fila libre del bloque de gastos fijos (tras la última usada; si no, el primer hueco). */
+export function findNextFreeFixedRow(fixedList = []) {
+  const used = new Set((Array.isArray(fixedList) ? fixedList : []).map((fe) => Number(fe.row)))
+  const maxUsed = used.size > 0 ? Math.max(...used) : FIXED_FIRST_ROW - 1
+  if (maxUsed < FIXED_LAST_ROW) return Math.max(FIXED_FIRST_ROW, maxUsed + 1)
+  for (let r = FIXED_FIRST_ROW; r <= FIXED_LAST_ROW; r++) {
+    if (!used.has(r)) return r
+  }
+  return null
+}
+
+/**
+ * Crea un gasto fijo nuevo en local (pendiente de Push): ocupa la siguiente fila
+ * libre del bloque E13:G32 y encola importe+categoría y el estado de la casilla.
+ */
+export function stageAddFixedExpense(month, category, amount, { active = true } = {}) {
+  const cleanCat = String(category || '').trim()
+  const numAmount = parseFloat(String(amount).replace(',', '.'))
+  if (!cleanCat || isNaN(numAmount) || numAmount <= 0) {
+    throw new Error('Categoría o importe no válido')
+  }
+
+  const cachedFixed = getCachedFixedExpenses(month)
+  const currentList =
+    cachedFixed?.fixedExpenses && cachedFixed.fixedExpenses.length > 0
+      ? cachedFixed.fixedExpenses
+      : sanitizeAndMergeFixedExpenses([], [])
+  const row = findNextFreeFixedRow(currentList)
+  if (!row) {
+    throw new Error(`No quedan filas libres para gastos fijos (máximo ${FIXED_LAST_ROW - FIXED_FIRST_ROW + 1})`)
+  }
+
+  setCacheEntry('fixed_expenses_' + month, {
+    month,
+    fixedExpenses: sanitizeAndMergeFixedExpenses(currentList, [
+      { row, category: cleanCat, amount: numAmount, active: Boolean(active), hasCheckbox: true },
+    ]),
+    totalActive: cachedFixed?.totalActive || 0,
+    hasCheckbox: cachedFixed?.hasCheckbox ?? true,
+  })
+
+  // Reutiliza las mutaciones existentes: así el Push, la reaplicación y el backend no cambian.
+  stageSetFixedExpenseAmount(month, row, numAmount, cleanCat)
+  const res = stageSetFixedExpenseStatus(month, row, Boolean(active), cleanCat, numAmount)
+
+  return { ...res, row, category: cleanCat, amount: numAmount }
 }
 
 export function stageSetTotalIncome(month, amount, category = 'Euromar') {
@@ -1827,16 +1968,30 @@ function reapplyPendingTasksOnMonth(month, baseExpenses, baseFixedList, baseSumm
       const amt = parseFloat(String(p.amount).replace(',', '.')) || 0
       const localRow = p.localRow || t.id
       if (!expenses.some((e) => e.row === localRow)) {
-        expenses.push({ row: localRow, category: p.category, amount: amt, isLocal: true })
+        const pendingDate = normalizeIsoDate(p.date)
+        expenses.push({
+          row: localRow,
+          category: p.category,
+          amount: amt,
+          isLocal: true,
+          ...(pendingDate ? { date: pendingDate } : {}),
+        })
         variable += amt
       }
     } else if (t.action === 'updateExpense') {
       const newAmt = parseFloat(String(p.newAmount).replace(',', '.')) || 0
+      const hasDateField = Object.prototype.hasOwnProperty.call(p, 'date')
       expenses = expenses.map((e) => {
         if (e.row === p.row) {
           const prevAmt = parseFloat(String(e.amount).replace(',', '.')) || 0
           variable += (newAmt - prevAmt)
-          return { ...e, category: p.newCategory, amount: newAmt, isLocal: true }
+          const next = { ...e, category: p.newCategory, amount: newAmt, isLocal: true }
+          if (hasDateField) {
+            const pendingDate = normalizeIsoDate(p.date)
+            if (pendingDate) next.date = pendingDate
+            else delete next.date
+          }
+          return next
         }
         return e
       })
@@ -1856,6 +2011,12 @@ function reapplyPendingTasksOnMonth(month, baseExpenses, baseFixedList, baseSumm
     } else if (t.action === 'setFixedExpenseAmount') {
       const targetRow = parseInt(p.row, 10)
       const numAmt = parseFloat(String(p.amount).replace(',', '.')) || 0
+      // Gasto fijo nuevo creado en local: la fila aún no existe en los datos del servidor.
+      if (!fixedExpenses.some((fe) => fe.row === targetRow) && p.category) {
+        fixedExpenses = sanitizeAndMergeFixedExpenses(fixedExpenses, [
+          { row: targetRow, category: p.category, amount: numAmt, active: false, hasCheckbox: true },
+        ])
+      }
       fixedExpenses = sanitizeAndMergeFixedExpenses(
         fixedExpenses,
         fixedExpenses.map((fe) =>
@@ -1918,8 +2079,12 @@ export function saveSingleMonthDataToCache(month, data, options = {}) {
     }
   }
 
-  // 2. Gastos Variables
-  let expensesList = Array.isArray(data.expenses) ? data.expenses : (getCachedExpenses(month)?.expenses || [])
+  // 2. Gastos Variables (con las fechas recordadas en local si la hoja no tiene columna "Fecha")
+  let expensesList = Array.isArray(data.expenses)
+    ? attachRememberedDates(getExpenseDatesNamespace(), month, data.expenses, {
+        serverHasDates: data.hasDateColumn === true,
+      })
+    : (getCachedExpenses(month)?.expenses || [])
 
   // 3. Ingresos
   if (data.incomes && Array.isArray(data.incomes)) {
@@ -2458,6 +2623,76 @@ export async function getControlPanelData(forceRefresh = false) {
   }
 
   return DEFAULT_CONTROL_PANEL_DATA
+}
+
+/* ================================================================
+ *  HISTÓRICO DE GASTOS VARIABLES (análisis por categoría)
+ * ================================================================ */
+
+const VARIABLE_HISTORY_KEY = 'variable_history'
+
+/**
+ * Gastos variables de los 12 meses para el análisis por categoría. Por cada mes
+ * usa la fuente más reciente entre la caché del mes (incluye cambios locales sin
+ * Push) y la última descarga completa. No modifica la caché de los meses.
+ */
+export function getVariableExpensesHistory() {
+  const store = getCacheStore()
+  const snapshot = store[VARIABLE_HISTORY_KEY]
+  const snapMonths = snapshot?.data?.months || {}
+  const snapTs = snapshot?.ts || 0
+  const pendingMonths = new Set(getPushQueue().map((t) => t?.month).filter(Boolean))
+  const months = {}
+  let monthsWithSource = 0
+
+  ALL_MONTHS.forEach((m) => {
+    const monthEntry = store['expenses_' + m]
+    const fromMonth = Array.isArray(monthEntry?.data?.expenses) ? monthEntry.data.expenses : null
+    const fromSnap = Array.isArray(snapMonths[m]) ? snapMonths[m] : null
+    let list = null
+    if (fromMonth && (!fromSnap || pendingMonths.has(m) || (monthEntry.ts || 0) >= snapTs)) list = fromMonth
+    else if (fromSnap) list = fromSnap
+    if (list) monthsWithSource++
+    months[m] = list || []
+  })
+
+  return { months, monthsWithSource, lastFullSync: snapTs || null }
+}
+
+/** Descarga los gastos variables de los 12 meses (1 llamada; fallback por mes con scripts antiguos). */
+export async function refreshVariableExpensesHistory() {
+  const ns = getExpenseDatesNamespace()
+  const months = {}
+  let res = null
+  try {
+    res = await callApi({ action: 'getVariableExpensesByMonth' })
+  } catch (err) {
+    if (!/acci[oó]n desconocida/i.test(String(err?.message || ''))) throw err
+    res = { legacy: true }
+  }
+
+  if (res?.months && typeof res.months === 'object') {
+    ALL_MONTHS.forEach((m) => {
+      const entry = res.months[m]
+      if (!entry || !Array.isArray(entry.expenses)) return
+      months[m] = attachRememberedDates(ns, m, entry.expenses, { serverHasDates: entry.hasDateColumn === true })
+    })
+  } else if (res?.legacy) {
+    // Apps Script anterior a v4.2: se piden los meses de 4 en 4 con la acción existente.
+    for (let i = 0; i < ALL_MONTHS.length; i += 4) {
+      const chunk = ALL_MONTHS.slice(i, i + 4)
+      const results = await Promise.all(
+        chunk.map((m) => callApi({ action: 'getExpenses', month: m }).catch(() => null))
+      )
+      results.forEach((r, idx) => {
+        if (Array.isArray(r?.expenses)) months[chunk[idx]] = attachRememberedDates(ns, chunk[idx], r.expenses)
+      })
+    }
+  }
+
+  if (Object.keys(months).length === 0) throw new Error('No se recibieron gastos de ningún mes')
+  setCacheEntry(VARIABLE_HISTORY_KEY, { months })
+  return getVariableExpensesHistory()
 }
 
 /* ================================================================
