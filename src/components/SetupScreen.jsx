@@ -253,11 +253,11 @@ export default function SetupScreen({ onSave, onClose, initialUrl }) {
           </p>
         </div>
 
-        {/* Apariencia / Tema */}
+        {/* Apariencia / Modo Oscuro */}
         <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
-              Apariencia
+              Modo oscuro / Tema
             </span>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
               {themePreference === 'dark' ? 'Modo oscuro' : themePreference === 'light' ? 'Modo claro' : 'Automático'}
