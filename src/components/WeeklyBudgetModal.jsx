@@ -8,6 +8,7 @@ import {
   Trash2,
   Euro,
   Calculator,
+  RefreshCw,
 } from 'lucide-react'
 import { motion } from 'motion/react'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
@@ -29,6 +30,7 @@ export default function WeeklyBudgetModal({
   onDisableBudget,
   onResolveRollover,
   onResolveOverspend,
+  onRecalculate,
   onClose,
 }) {
   const remainingMonth = computeSummaryRemaining(summary)
@@ -70,9 +72,16 @@ export default function WeeklyBudgetModal({
   const impliedTotalForRemainingWeeks = Math.round(effectivePreviewWeekly * remainingWeeks * 100) / 100
   const impliedMonthlySavings = Math.round((preSavingsPoolFromWeekStart - impliedTotalForRemainingWeeks) * 100) / 100
 
+  const keepsFixedAuto = budgetState?.enabled && budgetState.mode === 'auto' && mode === 'auto'
+
   const handleSave = (e) => {
     e.preventDefault()
     if (mode === 'custom' && !isCustomValid) return
+    // En automático ya activo el importe es fijo: solo cambia con "Recalcular".
+    if (keepsFixedAuto) {
+      onClose?.()
+      return
+    }
     Haptics.impact({ style: ImpactStyle.Medium }).catch(() => {})
     onSaveBudget?.({
       mode,
@@ -278,6 +287,38 @@ export default function WeeklyBudgetModal({
             </div>
           )}
 
+          {/* Presupuesto fijado de la semana y botón Recalcular (modo automático) */}
+          {budgetState?.enabled && (
+            <div className="p-3.5 rounded-2xl bg-blue-50/70 dark:bg-blue-950/35 border border-blue-200/80 dark:border-blue-800/60 space-y-2.5">
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <p className="font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                    {fmt(budgetState.weekBudget)} − {fmt(budgetState.spentThisWeek)} ={' '}
+                    <span className={budgetState.remainingThisWeek < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}>
+                      {fmt(budgetState.remainingThisWeek)}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Presupuesto de esta semana − gastado. Las próximas semanas siguen en{' '}
+                    <strong className="tabular-nums">{fmt(budgetState.nextWeeksBudget)}</strong> hasta que recalcules.
+                  </p>
+                </div>
+              </div>
+              {budgetState.recalcAvailable && (
+                <Button
+                  type="button"
+                  onClick={() => onRecalculate?.()}
+                  className="w-full min-h-[42px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                  {budgetState.recalcScope === 'future'
+                    ? `Recalcular: cerrar esta semana y ${fmt(budgetState.recalcWeekly)}/sem las siguientes`
+                    : `Recalcular a ${fmt(budgetState.recalcWeekly)}/sem`}
+                </Button>
+              )}
+            </div>
+          )}
+
           {/* Resumen base del mes */}
           <div className="grid grid-cols-2 gap-2.5">
             <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800">
@@ -345,7 +386,15 @@ export default function WeeklyBudgetModal({
               </div>
             </div>
 
-            {mode === 'auto' ? (
+            {mode === 'auto' && keepsFixedAuto ? (
+              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 flex items-start gap-2.5">
+                <Calculator className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  En automático el presupuesto se fija al activarlo y no cambia con cada gasto. Si te pasas o empiezas
+                  semana con dinero sobrante, pulsa <strong>Recalcular</strong> para repartir lo que queda.
+                </p>
+              </div>
+            ) : mode === 'auto' ? (
               <div className="p-3.5 rounded-2xl bg-blue-50/70 dark:bg-blue-950/35 border border-blue-200/80 dark:border-blue-800/60 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <Calculator className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
@@ -404,8 +453,12 @@ export default function WeeklyBudgetModal({
                   const base = budgetState?.weekBaselines?.[String(wr.week)]
                   const isCurrent = wr.week === currentWeek
                   const isPast = wr.week < currentWeek
-                  const shownAmount = isCurrent
-                    ? effectivePreviewWeekly
+                  const shownAmount = budgetState?.enabled
+                    ? isCurrent
+                      ? budgetState.weekBudget
+                      : isPast
+                        ? base?.closedBudget ?? base?.budget ?? 0
+                        : budgetState.nextWeeksBudget
                     : isPast
                       ? base?.closedBudget ?? base?.budget ?? 0
                       : effectivePreviewWeekly
@@ -502,7 +555,7 @@ export default function WeeklyBudgetModal({
             className="flex-1 h-12 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-600/20"
           >
             <Check className="w-4 h-4 mr-1.5" />
-            {budgetState?.enabled ? 'Actualizar' : 'Activar'}
+            {keepsFixedAuto ? 'Listo' : budgetState?.enabled ? 'Actualizar' : 'Activar'}
           </Button>
         </div>
       </motion.div>

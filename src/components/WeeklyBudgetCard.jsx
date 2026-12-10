@@ -1,4 +1,4 @@
-import { CalendarRange, ChevronRight, ArrowDownRight, PiggyBank, AlertTriangle } from 'lucide-react'
+import { CalendarRange, ChevronRight, ArrowDownRight, PiggyBank, AlertTriangle, RefreshCw } from 'lucide-react'
 import { motion } from 'motion/react'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
 import { fmt } from '@/lib/utils'
@@ -9,6 +9,7 @@ export default function WeeklyBudgetCard({
   onOpenModal,
   onResolveRollover,
   onOpenOverspendOptions,
+  onRecalculate,
 }) {
   const handleOpen = () => {
     Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
@@ -185,19 +186,57 @@ export default function WeeklyBudgetCard({
                 : `Superaste el presupuesto semanal en ${fmt(overspent)}.`}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
-              onOpenOverspendOptions?.()
-            }}
-            className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
-          >
-            <ArrowDownRight className="w-3.5 h-3.5" />
-            <span>Revisar</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {budgetState.recalcAvailable && budgetState.recalcScope === 'future' && (
+              <button
+                type="button"
+                onClick={() => onRecalculate?.()}
+                className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Recalcular</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
+                onOpenOverspendOptions?.()
+              }}
+              className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                budgetState.recalcAvailable && budgetState.recalcScope === 'future'
+                  ? 'bg-white dark:bg-slate-900 hover:bg-amber-100/60 dark:hover:bg-slate-800 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-800/70'
+                  : 'bg-amber-600 hover:bg-amber-700 text-white'
+              }`}
+            >
+              <ArrowDownRight className="w-3.5 h-3.5" />
+              <span>Revisar</span>
+            </button>
+          </div>
         </div>
       )}
+
+      {/* Restante del mes distinto del presupuesto fijado (p. ej. gasto de otra semana o cambio de ingresos) */}
+      {!isFinalized &&
+        budgetState.recalcAvailable &&
+        !pendingRollover &&
+        !isOver &&
+        budgetState.recalcScope === 'current' && (
+          <div className="px-3.5 py-2.5 bg-blue-50/70 dark:bg-blue-950/35 border-t border-blue-100 dark:border-blue-900/60 flex items-center justify-between gap-2.5">
+            <p className="text-xs text-slate-700 dark:text-slate-200 leading-snug min-w-0">
+              Con lo que queda del mes tocarían{' '}
+              <strong className="tabular-nums">{fmt(budgetState.recalcWeekly)}/sem</strong>.
+            </p>
+            <button
+              type="button"
+              onClick={() => onRecalculate?.()}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Recalcular</span>
+            </button>
+          </div>
+        )}
     </motion.div>
   )
 }

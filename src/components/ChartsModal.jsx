@@ -35,6 +35,7 @@ import { useTheme } from '@/lib/theme'
 import { fmt } from '@/lib/utils'
 import { toast } from 'sonner'
 import CategoryInsights from '@/components/CategoryInsights'
+import { SAFE_TOP_OFFSET, SAFE_BOTTOM_OFFSET } from '@/lib/safeArea'
 
 export default function ChartsModal({ isOpen, onClose, currentMonthIndex }) {
   const { isDark } = useTheme()
@@ -187,13 +188,16 @@ export default function ChartsModal({ isOpen, onClose, currentMonthIndex }) {
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 overflow-y-auto bg-slate-950/60 dark:bg-black/75 backdrop-blur-sm overscroll-contain">
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center px-2 sm:px-4 overflow-y-auto bg-slate-950/60 dark:bg-black/75 backdrop-blur-sm overscroll-contain"
+        style={{ paddingTop: SAFE_TOP_OFFSET, paddingBottom: SAFE_BOTTOM_OFFSET }}
+      >
         <motion.div
           initial={{ opacity: 0, scale: 0.96, y: 16 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 16 }}
           transition={{ duration: 0.22, ease: 'easeOut' }}
-          className="relative w-full max-w-5xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-800 flex flex-col max-h-[92vh] overflow-hidden my-auto overscroll-contain"
+          className="relative w-full max-w-5xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-800 flex flex-col max-h-full overflow-hidden my-auto overscroll-contain"
         >
           {/* Header */}
           <div className="flex items-center justify-between px-3.5 sm:px-4 py-2 sm:py-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">

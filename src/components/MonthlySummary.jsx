@@ -11,6 +11,7 @@ export default function MonthlySummary({
   isFinalizedMonth = false,
   onOpenWeeklyBudget,
   onResolveWeeklyRollover,
+  onRecalculateWeeklyBudget,
   onOpenWeeklyOverspend,
   onEditIncome,
   onEditSavingsGoal,
@@ -130,6 +131,7 @@ export default function MonthlySummary({
         isFinalized={isFinalizedMonth}
         onOpenModal={() => onOpenWeeklyBudget?.('config')}
         onResolveRollover={(action) => onResolveWeeklyRollover?.(action)}
+        onRecalculate={() => onRecalculateWeeklyBudget?.()}
         onOpenOverspendOptions={() => onOpenWeeklyOverspend?.()}
       />
 

@@ -235,4 +235,25 @@ public class SyncExecutorTest {
         assertNotNull(saved.getJSONObject("result").getJSONObject("monthData"));
         assertFalse(saved.getJSONObject("result").getBoolean("success"));
     }
+
+    @Test
+    public void systemStopKeepsRequestQueuedInsteadOfCancelled() throws Exception {
+        SyncRequestRepository repo = new SyncRequestRepository(tempFolder.newFolder("sysstop"));
+        repo.saveNewRequest(new JSONObject()
+                .put("requestId", "req_stop")
+                .put("type", SyncConstants.TYPE_PULL_MONTH)
+                .put("status", SyncConstants.STATUS_QUEUED)
+                .put("targetMonth", "Abril")
+                .put("month", "Abril")
+                .put("scriptUrl", "https://script.google.com/macros/s/test/exec"));
+
+        StubTransport transport = new StubTransport((method, url, body) -> {
+            throw new AssertionError("Con el worker parado no debe hacerse ninguna petición");
+        });
+
+        // WorkManager para el worker (app en segundo plano): no es una cancelación del usuario.
+        new SyncExecutor(repo, transport, null).execute("req_stop", () -> true, 1);
+
+        assertEquals(SyncConstants.STATUS_QUEUED, repo.getRequest("req_stop").getString("status"));
+    }
 }

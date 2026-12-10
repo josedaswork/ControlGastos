@@ -737,13 +737,20 @@ public class SyncExecutor {
     }
 
     private boolean isStopped(CancellationSignal cancellation, String requestId) {
+        JSONObject cur = repository.getRequest(requestId);
+        boolean userCancelled = cur != null && SyncConstants.STATUS_CANCELLED.equals(cur.optString("status"));
+        if (userCancelled) return true;
+
         if (cancellation != null && cancellation.isStopped()) {
-            repository.markCancelled(requestId);
-            notifyCurrent(requestId);
+            // Parada del sistema (app en segundo plano, cuota, Doze…): NO es una cancelación del usuario.
+            // Se deja en cola y WorkManager reprograma el worker; el push es idempotente por mutationId.
+            updateAndNotify(requestId, obj -> {
+                obj.put("status", SyncConstants.STATUS_QUEUED);
+                obj.put("progressMessage", "Pausado por el sistema, se reanudará en segundo plano…");
+            });
             return true;
         }
-        JSONObject cur = repository.getRequest(requestId);
-        return cur != null && SyncConstants.STATUS_CANCELLED.equals(cur.optString("status"));
+        return false;
     }
 
     private void updateProgress(String requestId, int current, int total, String msg) {

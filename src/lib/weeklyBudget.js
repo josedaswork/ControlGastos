@@ -279,10 +279,9 @@ export function evaluateWeeklyBudgetState(monthName, summary, weekIndex = 1, opt
       }
     }
 
-    const newBudget =
-      nextConfig.mode === 'custom'
-        ? round2(nextConfig.targetWeeklyAmount || 0)
-        : round2(Math.max(0, remainingMonth) / remainingWeeks)
+    // El presupuesto semanal es FIJO: la semana nueva hereda el mismo importe.
+    // Lo sobrante o el exceso solo se reparte cuando el usuario pulsa "Recalcular".
+    const newBudget = round2(nextConfig.targetWeeklyAmount || prevBudget || 0)
 
     nextConfig.activeWeek = safeWeek
     nextConfig.targetWeeklyAmount = newBudget
@@ -297,8 +296,8 @@ export function evaluateWeeklyBudgetState(monthName, summary, weekIndex = 1, opt
   let activeBaseline = nextConfig.weekBaselines[String(safeWeek)]
   if (!activeBaseline) {
     const fallbackBudget =
-      nextConfig.mode === 'custom'
-        ? round2(nextConfig.targetWeeklyAmount || 0)
+      nextConfig.targetWeeklyAmount > 0
+        ? round2(nextConfig.targetWeeklyAmount)
         : round2(Math.max(0, remainingMonth) / remainingWeeks)
     activeBaseline = {
       startSpent: currentVariable,
@@ -322,25 +321,10 @@ export function evaluateWeeklyBudgetState(monthName, summary, weekIndex = 1, opt
   const undatedSpentThisWeek = round2(Math.max(0, currentVariable - (activeBaseline.startSpent || 0)))
   const spentThisWeek = round2(ctx.datedSpentInWeek(safeWeek) + undatedSpentThisWeek)
 
-  const weekBudget =
-    typeof activeBaseline.budgetOverride === 'number'
-      ? round2(activeBaseline.budgetOverride)
-      : nextConfig.mode === 'custom'
-        ? round2(nextConfig.targetWeeklyAmount || 0)
-        : round2(Math.max(0, remainingMonth + spentThisWeek) / remainingWeeks)
-
-  if (
-    nextConfig.mode === 'auto' &&
-    typeof activeBaseline.budgetOverride !== 'number' &&
-    Math.abs((nextConfig.targetWeeklyAmount || 0) - weekBudget) > 0.01
-  ) {
-    nextConfig.targetWeeklyAmount = weekBudget
-    nextConfig.weekBaselines[String(safeWeek)] = {
-      ...activeBaseline,
-      budget: weekBudget,
-    }
-    dirty = true
-  }
+  const isSettled = typeof activeBaseline.budgetOverride === 'number'
+  const weekBudget = isSettled
+    ? round2(activeBaseline.budgetOverride)
+    : round2(activeBaseline.budget ?? nextConfig.targetWeeklyAmount ?? 0)
 
   if (dirty) {
     nextConfig = saveWeeklyBudgetConfig(monthName, nextConfig)
@@ -348,6 +332,27 @@ export function evaluateWeeklyBudgetState(monthName, summary, weekIndex = 1, opt
 
   const remainingThisWeek = round2(weekBudget - spentThisWeek)
   const overspent = round2(Math.max(0, spentThisWeek - weekBudget))
+  const nextWeeksBudget = round2(nextConfig.targetWeeklyAmount ?? weekBudget)
+
+  // "Recalcular" (solo automático): con exceso o semana ya asentada, se reparte lo que queda
+  // entre las semanas futuras; si no, se rehace el presupuesto incluyendo la semana actual.
+  let recalcWeekly = null
+  let recalcScope = null
+  if (isSettled || overspent > 0.01) {
+    if (futureWeeksCount > 0) {
+      recalcWeekly = round2(Math.max(0, remainingMonth) / futureWeeksCount)
+      recalcScope = 'future'
+    }
+  } else {
+    recalcWeekly = round2(Math.max(0, remainingMonth + spentThisWeek) / remainingWeeks)
+    recalcScope = 'current'
+  }
+  const recalcCompare = recalcScope === 'future' ? nextWeeksBudget : weekBudget
+  const recalcAvailable = Boolean(
+    (nextConfig.mode || 'auto') === 'auto' &&
+      recalcWeekly !== null &&
+      (Math.abs(recalcWeekly - recalcCompare) > 0.01 || (recalcScope === 'future' && overspent > 0.01))
+  )
   const monthDeficit = remainingMonth < -0.01 ? round2(Math.abs(remainingMonth)) : 0
 
   const savingsAdjustmentNeeded = round2(
@@ -422,6 +427,10 @@ export function evaluateWeeklyBudgetState(monthName, summary, weekIndex = 1, opt
     projectedFutureWithSavingsReduction,
     weekBaselines: nextConfig.weekBaselines || {},
     weekSpent,
+    nextWeeksBudget,
+    recalcAvailable,
+    recalcWeekly,
+    recalcScope,
     tracking: ctx.tracking,
     undatedCount: ctx.undatedCount,
     recommendedWeekly: round2(Math.max(0, remainingMonth + spentThisWeek) / remainingWeeks),
@@ -553,4 +562,43 @@ export function resolveWeeklyOverspend(
     nextFutureBudget,
     config: updated,
   }
+}
+
+/**
+ * Botón "Recalcular" del modo automático. Es el ÚNICO momento en que el sobrante
+ * o el exceso se reparte entre las semanas que quedan:
+ * - Con exceso (o semana ya asentada): la semana actual queda cerrada en lo gastado
+ *   y lo que queda del mes se divide entre las semanas futuras.
+ * - Si no: se rehace el presupuesto incluyendo la semana actual (p. ej. al empezar
+ *   una semana nueva con dinero sobrante de la anterior).
+ */
+export function recalculateWeeklyBudget(monthName, summary, weekIndex = 1, options = {}) {
+  const state = evaluateWeeklyBudgetState(monthName, summary, weekIndex, options)
+  const cfg = getWeeklyBudgetConfig(monthName)
+  if (!cfg || !state.enabled || state.recalcWeekly === null) {
+    return { newWeeklyBudget: null, scope: null, config: cfg }
+  }
+
+  if (state.recalcScope === 'future') {
+    const res = resolveWeeklyOverspend(monthName, summary, 'recalculate_future', weekIndex, null, options)
+    const updated = saveWeeklyBudgetConfig(monthName, {
+      ...getWeeklyBudgetConfig(monthName),
+      mode: 'auto',
+      pendingRollover: null,
+    })
+    return { newWeeklyBudget: res.nextFutureBudget, scope: 'future', config: updated }
+  }
+
+  const key = String(state.weekIndex)
+  const baseline = { ...(cfg.weekBaselines?.[key] || { startSpent: round2(summary?.variableExpenses ?? 0) }) }
+  delete baseline.budgetOverride
+  const updated = saveWeeklyBudgetConfig(monthName, {
+    ...cfg,
+    mode: 'auto',
+    targetWeeklyAmount: state.recalcWeekly,
+    pendingRollover: null,
+    dismissedOverspendKey: null,
+    weekBaselines: { ...(cfg.weekBaselines || {}), [key]: { ...baseline, budget: state.recalcWeekly } },
+  })
+  return { newWeeklyBudget: state.recalcWeekly, scope: 'current', config: updated }
 }

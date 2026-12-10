@@ -265,3 +265,59 @@ test('la memoria local de fechas se aplica por fila y categoría y respeta la ho
   // Otro spreadsheet (otro año) no comparte memoria
   assert.equal(expenseDates.attachRememberedDates('otra-url', 'Enero', server)[0].date, undefined)
 })
+
+test('ejemplo: 400€ y 4 semanas -> 100€/sem fijos; gastar no cambia las semanas venideras', () => {
+  localStorage.clear()
+  const base = { income: 1400, fixedExpenses: 700, desiredSavings: 300 }
+  weeklyBudget.enableOrUpdateWeeklyBudget('Enero', { ...base, variableExpenses: 0, remainingMonth: 400 }, { mode: 'auto', weekIndex: 1 })
+
+  const s = weeklyBudget.evaluateWeeklyBudgetState('Enero', { ...base, variableExpenses: 30, remainingMonth: 370 }, 1)
+  assert.equal(s.weekBudget, 100)
+  assert.equal(s.spentThisWeek, 30)
+  assert.equal(s.remainingThisWeek, 70) // 100 - gastado esa semana
+  assert.equal(s.nextWeeksBudget, 100)
+  assert.equal(s.recalcAvailable, false)
+})
+
+test('semana nueva con sobrante: sigue en 100€ hasta pulsar Recalcular, que reparte lo que queda', () => {
+  localStorage.clear()
+  const base = { income: 1400, fixedExpenses: 700, desiredSavings: 300 }
+  weeklyBudget.enableOrUpdateWeeklyBudget('Enero', { ...base, variableExpenses: 0, remainingMonth: 400 }, { mode: 'auto', weekIndex: 1 })
+
+  const week2 = { ...base, variableExpenses: 30, remainingMonth: 370 }
+  const s = weeklyBudget.evaluateWeeklyBudgetState('Enero', week2, 2)
+  assert.equal(s.weekBudget, 100)
+  assert.equal(s.pendingRollover.unspent, 70)
+  assert.equal(s.recalcAvailable, true)
+  assert.equal(s.recalcWeekly, 123.33) // 370 / 3
+
+  const res = weeklyBudget.recalculateWeeklyBudget('Enero', week2, 2)
+  assert.equal(res.newWeeklyBudget, 123.33)
+  const after = weeklyBudget.evaluateWeeklyBudgetState('Enero', week2, 2)
+  assert.equal(after.weekBudget, 123.33)
+  assert.equal(after.nextWeeksBudget, 123.33)
+  assert.equal(after.pendingRollover, null)
+  assert.equal(after.recalcAvailable, false)
+})
+
+test('exceso: Recalcular cierra la semana y reparte lo que queda solo entre las semanas siguientes', () => {
+  localStorage.clear()
+  const base = { income: 1400, fixedExpenses: 700, desiredSavings: 300 }
+  weeklyBudget.enableOrUpdateWeeklyBudget('Enero', { ...base, variableExpenses: 0, remainingMonth: 400 }, { mode: 'auto', weekIndex: 1 })
+
+  const over = { ...base, variableExpenses: 130, remainingMonth: 270 }
+  const s = weeklyBudget.evaluateWeeklyBudgetState('Enero', over, 1)
+  assert.equal(s.overspent, 30)
+  assert.equal(s.nextWeeksBudget, 100) // sin recalcular, las siguientes no cambian
+  assert.equal(s.recalcAvailable, true)
+  assert.equal(s.recalcWeekly, 90) // 270 / 3
+
+  weeklyBudget.recalculateWeeklyBudget('Enero', over, 1)
+  const settled = weeklyBudget.evaluateWeeklyBudgetState('Enero', over, 1)
+  assert.equal(settled.overspent, 0)
+  assert.equal(settled.nextWeeksBudget, 90)
+  assert.equal(settled.recalcAvailable, false)
+
+  const week2 = weeklyBudget.evaluateWeeklyBudgetState('Enero', over, 2)
+  assert.equal(week2.weekBudget, 90)
+})

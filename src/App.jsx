@@ -90,6 +90,7 @@ import {
   disableWeeklyBudget,
   resolveWeeklyRollover,
   resolveWeeklyOverspend,
+  recalculateWeeklyBudget,
 } from '@/lib/weeklyBudget'
 import {
   MONTHS,
@@ -98,6 +99,7 @@ import {
   getEffectiveCurrentMonth,
 } from '@/lib/monthStatus'
 import { useTheme } from '@/lib/theme'
+import { SAFE_TOP_OFFSET } from '@/lib/safeArea'
 
 function App() {
   const { isDark } = useTheme()
@@ -630,6 +632,21 @@ function App() {
     toast.info(`Presupuesto semanal de ${monthName} desactivado`)
   }
 
+  const handleRecalculateWeeklyBudget = () => {
+    Haptics.impact({ style: ImpactStyle.Medium }).catch(() => {})
+    const res = recalculateWeeklyBudget(monthName, summary, currentWeekIndex, {
+      expenses,
+      monthIndex: selectedMonth,
+    })
+    setWeeklyBudgetTick((t) => t + 1)
+    if (res?.newWeeklyBudget === null || res?.newWeeklyBudget === undefined) return
+    toast.success(
+      res.scope === 'future'
+        ? `Semana cerrada. Próximas semanas: ${fmt(res.newWeeklyBudget)}/sem`
+        : `Presupuesto recalculado: ${fmt(res.newWeeklyBudget)}/sem`
+    )
+  }
+
   const handleResolveWeeklyRollover = (action) => {
     const res = resolveWeeklyRollover(monthName, summary, action, currentWeekIndex, {
       expenses,
@@ -774,7 +791,7 @@ function App() {
           onClose={scriptUrl ? () => setShowSetup(false) : undefined}
           initialUrl={scriptUrl}
         />
-        <Toaster position="top-center" theme={isDark ? 'dark' : 'light'} richColors />
+        <Toaster position="top-center" theme={isDark ? 'dark' : 'light'} richColors offset={{ top: SAFE_TOP_OFFSET }} mobileOffset={{ top: SAFE_TOP_OFFSET }} />
       </>
     )
   }
@@ -787,7 +804,7 @@ function App() {
         <header
           className="px-4 pb-2 flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950 shrink-0 transition-colors"
           style={{
-            paddingTop: 'max(calc(env(safe-area-inset-top, 0px) + 10px), 36px)',
+            paddingTop: SAFE_TOP_OFFSET,
           }}
         >
           <div className="flex items-center gap-2.5 min-w-0">
@@ -1014,6 +1031,7 @@ function App() {
             setShowWeeklyBudgetModal(true)
           }}
           onResolveWeeklyRollover={handleResolveWeeklyRollover}
+          onRecalculateWeeklyBudget={handleRecalculateWeeklyBudget}
           onOpenWeeklyOverspend={() => {
             setWeeklyBudgetFocus('overspend')
             setShowWeeklyBudgetModal(true)
@@ -1310,6 +1328,10 @@ function App() {
             onSaveBudget={handleSaveWeeklyBudget}
             onDisableBudget={handleDisableWeeklyBudget}
             onResolveRollover={handleResolveWeeklyRollover}
+            onRecalculate={() => {
+              handleRecalculateWeeklyBudget()
+              setShowWeeklyBudgetModal(false)
+            }}
             onResolveOverspend={handleResolveWeeklyOverspend}
             onClose={() => setShowWeeklyBudgetModal(false)}
           />
@@ -1337,7 +1359,7 @@ function App() {
         <DebugLogViewer onClose={() => setShowDebugModal(false)} />
       )}
 
-      <Toaster position="top-center" theme={isDark ? 'dark' : 'light'} richColors />
+      <Toaster position="top-center" theme={isDark ? 'dark' : 'light'} richColors offset={{ top: SAFE_TOP_OFFSET }} mobileOffset={{ top: SAFE_TOP_OFFSET }} />
     </div>
   )
 }

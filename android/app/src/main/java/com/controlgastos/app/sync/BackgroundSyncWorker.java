@@ -35,6 +35,14 @@ public class BackgroundSyncWorker extends Worker {
         }
 
         SyncRequestRepository repository = new SyncRequestRepository(getApplicationContext());
+
+        // Servicio en primer plano: mantiene proceso y red vivos aunque el usuario salga de la app.
+        // Desde segundo plano Android 12+ puede rechazarlo; en ese caso se sigue como trabajo normal.
+        try {
+            setForegroundAsync(getForegroundInfo()).get();
+        } catch (Exception ignored) {
+        }
+
         SyncExecutor executor = new SyncExecutor(
                 repository,
                 new AppsScriptHttpClient.HttpUrlConnectionTransport(),
@@ -58,7 +66,7 @@ public class BackgroundSyncWorker extends Worker {
                 getRunAttemptCount() + 1
         );
 
-        if (outcome == SyncExecutor.Outcome.RETRY_NEEDED) {
+        if (isStopped() || outcome == SyncExecutor.Outcome.RETRY_NEEDED) {
             return Result.retry();
         }
         if (outcome == SyncExecutor.Outcome.SUCCEEDED || outcome == SyncExecutor.Outcome.PARTIAL) {

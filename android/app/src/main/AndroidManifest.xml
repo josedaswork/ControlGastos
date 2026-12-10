@@ -59,4 +59,6 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Android 13+: permite mostrar la notificación de "Sincronizando" del servicio en primer plano -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 </manifest>
