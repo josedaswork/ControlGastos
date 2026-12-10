@@ -1,5 +1,7 @@
 # Roadmap: Fechas por gasto, Calendario por categoría y Presupuesto semanal exacto
 
+> Nota: en la rama `main-cleaner` el Presupuesto semanal fue eliminado; las secciones que lo mencionan son solo histórico.
+
 Estado: **implementado**. La fecha es siempre opcional: los gastos sin fecha (registros antiguos u hojas sin columna "Fecha") siguen funcionando como antes.
 
 ## 1. Fecha en cada gasto variable ✅

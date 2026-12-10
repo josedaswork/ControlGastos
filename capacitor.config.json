@@ -1,6 +1,6 @@
 {
   "appId": "com.controlgastos.app",
-  "appName": "Control Gastos",
+  "appName": "Gastos Profesionales",
   "webDir": "dist",
   "server": {
     "androidScheme": "https"

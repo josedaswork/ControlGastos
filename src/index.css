@@ -2,6 +2,25 @@
 @custom-variant dark (&:where(.dark, .dark *));
 @config "../tailwind.config.js";
 
+/*
+ * Color de marca amarillo: el color de acento de la app usa la escala "blue-*"
+ * de Tailwind, que aquí se redefine con una escala amarilla/ámbar.
+ * Las categorías usan "sky-*" para conservar un tono azul real (categoryColors.js).
+ */
+@theme {
+  --color-blue-50: #fefce8;
+  --color-blue-100: #fef9c3;
+  --color-blue-200: #fef08a;
+  --color-blue-300: #fde047;
+  --color-blue-400: #eab308;
+  --color-blue-500: #ca8a04;
+  --color-blue-600: #a16207;
+  --color-blue-700: #854d0e;
+  --color-blue-800: #713f12;
+  --color-blue-900: #422006;
+  --color-blue-950: #2b1604;
+}
+
 @layer base {
   :root {
     --background: 210 24% 97%;
@@ -10,7 +29,7 @@
     --card-foreground: 222 47% 11%;
     --popover: 0 0% 100%;
     --popover-foreground: 222 47% 11%;
-    --primary: 217 91% 54%;
+    --primary: 35 92% 33%;
     --primary-foreground: 0 0% 100%;
     --secondary: 214 32% 94%;
     --secondary-foreground: 222 47% 11%;
@@ -22,9 +41,9 @@
     --destructive-foreground: 0 0% 100%;
     --border: 214 32% 88%;
     --input: 214 32% 88%;
-    --ring: 217 91% 54%;
+    --ring: 35 92% 33%;
     --radius: 1rem;
-    --chart-1: 217 91% 54%;
+    --chart-1: 35 92% 33%;
     --chart-2: 158 64% 42%;
     --chart-3: 38 92% 50%;
     --chart-4: 262 83% 58%;
@@ -38,7 +57,7 @@
     --card-foreground: 210 40% 96%;
     --popover: 222 47% 11%;
     --popover-foreground: 210 40% 96%;
-    --primary: 217 91% 60%;
+    --primary: 45 93% 47%;
     --primary-foreground: 0 0% 100%;
     --secondary: 217 33% 17%;
     --secondary-foreground: 210 40% 96%;
@@ -50,8 +69,8 @@
     --destructive-foreground: 0 0% 100%;
     --border: 217 33% 20%;
     --input: 217 33% 22%;
-    --ring: 217 91% 60%;
-    --chart-1: 217 91% 60%;
+    --ring: 45 93% 47%;
+    --chart-1: 45 93% 47%;
     --chart-2: 158 64% 52%;
     --chart-3: 38 92% 56%;
     --chart-4: 262 83% 68%;

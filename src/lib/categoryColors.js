@@ -1,6 +1,6 @@
 /** Paleta por categoría compartida por el listado y el calendario (mismo color = misma categoría). */
 const THEME_PALETTES = [
-  { bg: 'bg-blue-100 dark:bg-blue-950/70', text: 'text-blue-700 dark:text-blue-300', border: 'border-blue-200/60 dark:border-blue-800/60', dot: 'bg-blue-500', hex: '#3b82f6' },
+  { bg: 'bg-sky-100 dark:bg-sky-950/70', text: 'text-sky-700 dark:text-sky-300', border: 'border-sky-200/60 dark:border-sky-800/60', dot: 'bg-sky-500', hex: '#3b82f6' },
   { bg: 'bg-emerald-100 dark:bg-emerald-950/70', text: 'text-emerald-700 dark:text-emerald-300', border: 'border-emerald-200/60 dark:border-emerald-800/60', dot: 'bg-emerald-500', hex: '#10b981' },
   { bg: 'bg-purple-100 dark:bg-purple-950/70', text: 'text-purple-700 dark:text-purple-300', border: 'border-purple-200/60 dark:border-purple-800/60', dot: 'bg-purple-500', hex: '#a855f7' },
   { bg: 'bg-amber-100 dark:bg-amber-950/70', text: 'text-amber-800 dark:text-amber-300', border: 'border-amber-200/60 dark:border-amber-800/60', dot: 'bg-amber-500', hex: '#f59e0b' },

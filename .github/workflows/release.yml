@@ -131,7 +131,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.VERSION) }}
-          name: Control Gastos v${{ env.VERSION }}
+          name: Gastos Profesionales v${{ env.VERSION }}
           generate_release_notes: true
           files: |
             release-assets/bundle.zip

@@ -2,17 +2,10 @@ import { fmt } from '@/lib/utils'
 import { TrendingUp, Lock, ShoppingBag, Target, Wallet, Pencil, CheckSquare, BarChart3 } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
-import WeeklyBudgetCard from './WeeklyBudgetCard'
 
 export default function MonthlySummary({
   summary,
   loading,
-  weeklyBudgetState,
-  isFinalizedMonth = false,
-  onOpenWeeklyBudget,
-  onResolveWeeklyRollover,
-  onRecalculateWeeklyBudget,
-  onOpenWeeklyOverspend,
   onEditIncome,
   onEditSavingsGoal,
   onOpenFixedExpenses,
@@ -124,16 +117,6 @@ export default function MonthlySummary({
           </div>
         )}
       </motion.div>
-
-      {/* Presupuesto Semanal debajo de Balance */}
-      <WeeklyBudgetCard
-        budgetState={weeklyBudgetState}
-        isFinalized={isFinalizedMonth}
-        onOpenModal={() => onOpenWeeklyBudget?.('config')}
-        onResolveRollover={(action) => onResolveWeeklyRollover?.(action)}
-        onRecalculate={() => onRecalculateWeeklyBudget?.()}
-        onOpenOverspendOptions={() => onOpenWeeklyOverspend?.()}
-      />
 
       {/* 2x2 Metric Breakdown Cards */}
       <div className="grid grid-cols-2 gap-2.5">

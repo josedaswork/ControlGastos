@@ -63,7 +63,7 @@ Cuando se defina la integración real del recuento mensual de gastos variables p
 ## 4. Checklist de verificación manual en dispositivo / emulador
 
 1. **Añadir el widget 2×4**:
-   - Mantén pulsado un espacio vacío del launcher → *Widgets* → busca **Control Gastos** → **Resumen Categorías (2×4)**.
+   - Mantén pulsado un espacio vacío del launcher → *Widgets* → busca **Gastos Profesionales** → **Resumen Categorías (2×4)**.
    - Verifica el nombre, la vista previa y que ocupa 2 columnas × 4 filas al soltarlo.
    - Redimensiona el widget vertical/horizontalmente y comprueba que adapta las filas visibles sin recortarse.
 2. **Interactuar con la app cerrada**:

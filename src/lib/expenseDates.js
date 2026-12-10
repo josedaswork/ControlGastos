@@ -106,6 +106,17 @@ export function getWeekOfMonth(value) {
   return Math.min(4, Math.floor((p.day - 1) / 7) + 1)
 }
 
+export function getWeekRangesForMonth(monthIndex, year = new Date().getFullYear()) {
+  const safeIdx = Math.max(0, Math.min(11, Number(monthIndex) || 0))
+  const lastDay = new Date(year, safeIdx + 1, 0).getDate()
+  return [
+    { week: 1, startDay: 1, endDay: 7, label: 'Semana 1', rangeLabel: 'Días 1–7' },
+    { week: 2, startDay: 8, endDay: 14, label: 'Semana 2', rangeLabel: 'Días 8–14' },
+    { week: 3, startDay: 15, endDay: 21, label: 'Semana 3', rangeLabel: 'Días 15–21' },
+    { week: 4, startDay: 22, endDay: lastDay, label: 'Semana 4', rangeLabel: `Días 22–${lastDay}` },
+  ]
+}
+
 export function formatShortDate(value) {
   const p = parseIsoDate(value)
   if (!p) return ''

@@ -240,13 +240,13 @@ export default function SetupScreen({ onSave, onClose, initialUrl }) {
           >
             <img
               src="/icon-192.png"
-              alt="Control Gastos Logo"
+              alt="Gastos Profesionales Logo"
               className="w-full h-full object-cover"
               referrerPolicy="no-referrer"
             />
           </motion.div>
           <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-slate-100">
-            Control Gastos
+            Gastos Profesionales
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
             Conecta tu Google Spreadsheet para sincronizar tus finanzas personales.

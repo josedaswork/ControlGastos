@@ -8,11 +8,11 @@ import {
   formatLongDate,
   getRelativeDayLabel,
   getWeekOfMonth,
+  getWeekRangesForMonth,
   getYearForMonth,
   parseIsoDate,
   todayIso,
 } from '@/lib/expenseDates'
-import { getWeekRangesForMonth } from '@/lib/weeklyBudget'
 
 const WEEKDAYS = ['L', 'M', 'X', 'J', 'V', 'S', 'D']
 const UNDATED = '__undated__'
@@ -281,7 +281,7 @@ export default function ExpenseCalendarModal({ month, monthIndex, expenses = [],
             </div>
           </div>
 
-          {/* Totales por semana del presupuesto semanal */}
+          {/* Totales por semana */}
           <div className="grid grid-cols-4 gap-1.5">
             {weekRanges.map((wr) => (
               <div

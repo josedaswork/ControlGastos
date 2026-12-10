@@ -8,7 +8,6 @@ import {
   WalletCards,
   AlertTriangle,
   ArrowUpRight,
-  Bug,
   UploadCloud,
   Download,
   CalendarDays,
@@ -65,7 +64,6 @@ import {
   clearLastSyncNotice,
 } from '@/lib/syncManager'
 import { isNativeBackgroundSyncAvailable } from '@/lib/backgroundSyncPlugin'
-import { isDebugEnabled, subscribeLogs } from '@/lib/debugLogger'
 import { notifyOtaAppReady, checkForOtaUpdate } from '@/lib/otaUpdater'
 import { syncCategoryWidget } from '@/lib/widgetBridge'
 import MonthSelector from '@/components/MonthSelector'
@@ -79,19 +77,8 @@ import FixedExpensesModal from '@/components/FixedExpensesModal'
 import FinalizeMonthModal from '@/components/FinalizeMonthModal'
 import ChartsModal from '@/components/ChartsModal'
 import SetupScreen from '@/components/SetupScreen'
-import DebugLogViewer from '@/components/DebugLogViewer'
 import PushChangesModal from '@/components/PushChangesModal'
-import WeeklyBudgetModal from '@/components/WeeklyBudgetModal'
 import ExpenseCalendarModal from '@/components/ExpenseCalendarModal'
-import {
-  getWeekIndexForMonth,
-  evaluateWeeklyBudgetState,
-  enableOrUpdateWeeklyBudget,
-  disableWeeklyBudget,
-  resolveWeeklyRollover,
-  resolveWeeklyOverspend,
-  recalculateWeeklyBudget,
-} from '@/lib/weeklyBudget'
 import {
   MONTHS,
   getFinalizedMonths,
@@ -129,12 +116,6 @@ function App() {
   const [pendingCount, setPendingCount] = useState(getPendingExpenses().length)
   const [syncing, setSyncing] = useState(false)
   const [sendingExpenses, setSendingExpenses] = useState([])
-  const [debugActive, setDebugActive] = useState(() => isDebugEnabled())
-  const [debugErrorCount, setDebugErrorCount] = useState(0)
-  const [showDebugModal, setShowDebugModal] = useState(false)
-  const [showWeeklyBudgetModal, setShowWeeklyBudgetModal] = useState(false)
-  const [weeklyBudgetFocus, setWeeklyBudgetFocus] = useState('config')
-  const [weeklyBudgetTick, setWeeklyBudgetTick] = useState(0)
   const [showCalendarModal, setShowCalendarModal] = useState(false)
   const queueRef = useRef([])
   const processingRef = useRef(false)
@@ -155,8 +136,6 @@ function App() {
     deletingExpense ||
     showChartsModal ||
     showPushModal ||
-    showDebugModal ||
-    showWeeklyBudgetModal ||
     showCalendarModal
   )
 
@@ -219,22 +198,8 @@ function App() {
     checkForOtaUpdate({ manual: false })
   }, [])
 
-  useEffect(() => {
-    const unsub = subscribeLogs((currentLogs) => {
-      setDebugActive(isDebugEnabled())
-      const errs = currentLogs.filter((l) => l.status === 'error').length
-      setDebugErrorCount(errs)
-    })
-    return () => unsub()
-  }, [])
-
   const monthName = MONTHS[selectedMonth]
   monthNameRef.current = monthName
-  const currentWeekIndex = getWeekIndexForMonth(selectedMonth, effectiveCurrentMonth)
-  const weeklyBudgetState = useMemo(
-    () => evaluateWeeklyBudgetState(monthName, summary, currentWeekIndex, { expenses, monthIndex: selectedMonth }),
-    [monthName, summary, currentWeekIndex, weeklyBudgetTick, expenses, selectedMonth]
-  )
 
   const knownFixedCategories = useMemo(
     () => (showAddModal ? getKnownFixedCategories(monthName) : []),
@@ -488,7 +453,6 @@ function App() {
       try {
         const res = stageAddFixedExpense(monthName, cleanCat, numAmount, { active: options?.active !== false })
         if (res?.summary) setSummary(res.summary)
-        setWeeklyBudgetTick((t) => t + 1)
         toast.success(`Gasto fijo "${cleanCat}" añadido en local (pendiente de Push)`, {
           action: {
             label: 'Ver fijos',
@@ -516,31 +480,6 @@ function App() {
     if (res?.expenses) setExpenses(res.expenses)
     setCategories((prev) => (prev.includes(cleanCat) ? prev : [...prev, cleanCat]))
     toast.success(`"${cleanCat}" guardado en local (pendiente de Push)`)
-
-    if (res?.summary) {
-      const nextBudget = evaluateWeeklyBudgetState(monthName, res.summary, currentWeekIndex, {
-        expenses: res.expenses,
-        monthIndex: selectedMonth,
-      })
-      setWeeklyBudgetTick((t) => t + 1)
-      if (nextBudget.enabled && nextBudget.hasOverspendAlert) {
-        toast.warning(
-          nextBudget.desiredSavings > 0
-            ? `Superaste el presupuesto semanal en ${fmt(Math.max(nextBudget.overspent, nextBudget.monthDeficit))}. ¿Ajustar Meta de Ahorro?`
-            : `Superaste el presupuesto semanal en ${fmt(nextBudget.overspent)}.`,
-          {
-            duration: 6000,
-            action: {
-              label: 'Ajustar',
-              onClick: () => {
-                setWeeklyBudgetFocus('overspend')
-                setShowWeeklyBudgetModal(true)
-              },
-            },
-          }
-        )
-      }
-    }
   }
 
   const handleEditExpense = (expense, newCategory, newAmount, newDate) => {
@@ -556,31 +495,6 @@ function App() {
     if (res?.expenses) setExpenses(res.expenses)
     setCategories((prev) => (prev.includes(cleanCat) ? prev : [...prev, cleanCat]))
     toast.success('Gasto modificado en local (pendiente de Push)')
-
-    if (res?.summary) {
-      const nextBudget = evaluateWeeklyBudgetState(monthName, res.summary, currentWeekIndex, {
-        expenses: res.expenses,
-        monthIndex: selectedMonth,
-      })
-      setWeeklyBudgetTick((t) => t + 1)
-      if (nextBudget.enabled && nextBudget.hasOverspendAlert) {
-        toast.warning(
-          nextBudget.desiredSavings > 0
-            ? `Superaste el presupuesto semanal en ${fmt(Math.max(nextBudget.overspent, nextBudget.monthDeficit))}. ¿Ajustar Meta de Ahorro?`
-            : `Superaste el presupuesto semanal en ${fmt(nextBudget.overspent)}.`,
-          {
-            duration: 6000,
-            action: {
-              label: 'Ajustar',
-              onClick: () => {
-                setWeeklyBudgetFocus('overspend')
-                setShowWeeklyBudgetModal(true)
-              },
-            },
-          }
-        )
-      }
-    }
   }
 
   const handleDeleteExpense = (expense) => {
@@ -610,83 +524,7 @@ function App() {
     Haptics.impact({ style: ImpactStyle.Medium }).catch(() => {})
     const res = stageSetSavingsGoal(monthName, newGoal)
     if (res?.summary) setSummary(res.summary)
-    setWeeklyBudgetTick((t) => t + 1)
     toast.success(`Meta de ahorro guardada en local (${fmt(newGoal)}, pendiente de Push)`)
-  }
-
-  const handleSaveWeeklyBudget = ({ mode, customAmount }) => {
-    enableOrUpdateWeeklyBudget(monthName, summary, {
-      mode,
-      customAmount,
-      weekIndex: currentWeekIndex,
-      expenses,
-      monthIndex: selectedMonth,
-    })
-    setWeeklyBudgetTick((t) => t + 1)
-    toast.success(`Presupuesto semanal de ${monthName} guardado`)
-  }
-
-  const handleDisableWeeklyBudget = () => {
-    disableWeeklyBudget(monthName)
-    setWeeklyBudgetTick((t) => t + 1)
-    toast.info(`Presupuesto semanal de ${monthName} desactivado`)
-  }
-
-  const handleRecalculateWeeklyBudget = () => {
-    Haptics.impact({ style: ImpactStyle.Medium }).catch(() => {})
-    const res = recalculateWeeklyBudget(monthName, summary, currentWeekIndex, {
-      expenses,
-      monthIndex: selectedMonth,
-    })
-    setWeeklyBudgetTick((t) => t + 1)
-    if (res?.newWeeklyBudget === null || res?.newWeeklyBudget === undefined) return
-    toast.success(
-      res.scope === 'future'
-        ? `Semana cerrada. Próximas semanas: ${fmt(res.newWeeklyBudget)}/sem`
-        : `Presupuesto recalculado: ${fmt(res.newWeeklyBudget)}/sem`
-    )
-  }
-
-  const handleResolveWeeklyRollover = (action) => {
-    const res = resolveWeeklyRollover(monthName, summary, action, currentWeekIndex, {
-      expenses,
-      monthIndex: selectedMonth,
-    })
-    if (res?.newSavingsGoal !== null && res?.newSavingsGoal !== undefined) {
-      const savRes = stageSetSavingsGoal(monthName, res.newSavingsGoal)
-      if (savRes?.summary) setSummary(savRes.summary)
-      toast.success(
-        `Meta de ahorro subida a ${fmt(res.newSavingsGoal)} y presupuesto semanal recalculado`
-      )
-    } else {
-      toast.success(
-        `Presupuesto semanal recalculado a ${fmt(res?.newWeeklyBudget || 0)}/sem`
-      )
-    }
-    setWeeklyBudgetTick((t) => t + 1)
-    setShowWeeklyBudgetModal(false)
-  }
-
-  const handleResolveWeeklyOverspend = (action, customGoal = null) => {
-    const res = resolveWeeklyOverspend(
-      monthName,
-      summary,
-      action,
-      currentWeekIndex,
-      customGoal,
-      { expenses, monthIndex: selectedMonth }
-    )
-    if (res?.newSavingsGoal !== null && res?.newSavingsGoal !== undefined) {
-      const savRes = stageSetSavingsGoal(monthName, res.newSavingsGoal)
-      if (savRes?.summary) setSummary(savRes.summary)
-      toast.success(`Meta de ahorro ajustada a ${fmt(res.newSavingsGoal)} (pendiente de Push)`)
-    } else if (action === 'recalculate_future') {
-      toast.success(
-        `Próximas semanas ajustadas a ${fmt(res?.nextFutureBudget || 0)}/sem`
-      )
-    }
-    setWeeklyBudgetTick((t) => t + 1)
-    setShowWeeklyBudgetModal(false)
   }
 
   const handleFixedExpensesUpdate = (newFixedTotal, updatedSummary) => {
@@ -815,14 +653,14 @@ function App() {
             >
               <img
                 src="/icon-192.png"
-                alt="Control Gastos Logo"
+                alt="Gastos Profesionales Logo"
                 className="w-full h-full object-cover"
                 referrerPolicy="no-referrer"
               />
             </motion.div>
             <div className="min-w-0">
               <h1 className="text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-slate-100 leading-tight truncate">
-                Control Gastos
+                Gastos Profesionales
               </h1>
               <div className="flex items-center gap-1.5 flex-wrap">
                 <button
@@ -924,30 +762,6 @@ function App() {
               <ArrowUpRight className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
             </motion.a>
 
-            {/* Quick Debug Button (Only if DEBUG is enabled in settings) */}
-            {debugActive && (
-              <motion.button
-                type="button"
-                onClick={() => {
-                  Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
-                  setShowDebugModal(true)
-                }}
-                whileTap={{ scale: 0.88 }}
-                aria-label="Ver registros de tareas (DEBUG)"
-                title="Modo DEBUG activo: ver registro de tareas y errores"
-                className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-violet-50 dark:bg-violet-950/60 border border-violet-200/80 dark:border-violet-800/70 shadow-xs hover:bg-violet-100 dark:hover:bg-violet-900/60 flex items-center justify-center text-violet-700 dark:text-violet-300 transition-colors"
-              >
-                <Bug className="h-4 w-4" />
-                {debugErrorCount > 0 ? (
-                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center shadow-xs animate-pulse">
-                    {debugErrorCount}
-                  </span>
-                ) : (
-                  <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-950" />
-                )}
-              </motion.button>
-            )}
-
             {/* Settings Button */}
             <motion.button
               type="button"
@@ -1024,18 +838,6 @@ function App() {
         <MonthlySummary
           summary={summary}
           loading={loading}
-          weeklyBudgetState={weeklyBudgetState}
-          isFinalizedMonth={finalizedMonths.includes(selectedMonth)}
-          onOpenWeeklyBudget={(focus = 'config') => {
-            setWeeklyBudgetFocus(focus)
-            setShowWeeklyBudgetModal(true)
-          }}
-          onResolveWeeklyRollover={handleResolveWeeklyRollover}
-          onRecalculateWeeklyBudget={handleRecalculateWeeklyBudget}
-          onOpenWeeklyOverspend={() => {
-            setWeeklyBudgetFocus('overspend')
-            setShowWeeklyBudgetModal(true)
-          }}
           onEditIncome={() => setShowIncomeModal(true)}
           onEditSavingsGoal={() => setShowSavingsGoalModal(true)}
           onOpenFixedExpenses={() => setShowFixedExpensesModal(true)}
@@ -1316,28 +1118,6 @@ function App() {
         onClose={() => setShowChartsModal(false)}
       />
 
-      {/* Weekly Budget Modal */}
-      <AnimatePresence>
-        {showWeeklyBudgetModal && (
-          <WeeklyBudgetModal
-            month={monthName}
-            monthIndex={selectedMonth}
-            summary={summary}
-            budgetState={weeklyBudgetState}
-            initialFocus={weeklyBudgetFocus}
-            onSaveBudget={handleSaveWeeklyBudget}
-            onDisableBudget={handleDisableWeeklyBudget}
-            onResolveRollover={handleResolveWeeklyRollover}
-            onRecalculate={() => {
-              handleRecalculateWeeklyBudget()
-              setShowWeeklyBudgetModal(false)
-            }}
-            onResolveOverspend={handleResolveWeeklyOverspend}
-            onClose={() => setShowWeeklyBudgetModal(false)}
-          />
-        )}
-      </AnimatePresence>
-
       {/* Calendario de gastos por día y categoría */}
       <AnimatePresence>
         {showCalendarModal && (
@@ -1353,11 +1133,6 @@ function App() {
           />
         )}
       </AnimatePresence>
-
-      {/* Debug Log Viewer Modal */}
-      {showDebugModal && (
-        <DebugLogViewer onClose={() => setShowDebugModal(false)} />
-      )}
 
       <Toaster position="top-center" theme={isDark ? 'dark' : 'light'} richColors offset={{ top: SAFE_TOP_OFFSET }} mobileOffset={{ top: SAFE_TOP_OFFSET }} />
     </div>

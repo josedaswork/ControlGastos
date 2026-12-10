@@ -1,13 +1,15 @@
 import os
-import subprocess
+import shutil
 
-SRC_IMAGE = 'src/assets/images/app_icon_logo_1788862568445.jpg'
+from PIL import Image, ImageDraw
+
+SRC_IMAGE = 'src/assets/images/app_icon_yellow_1796919067944.jpg'
 ANDROID_RES = 'android/app/src/main/res'
 PUBLIC_DIR = 'public'
 ASSETS_PUBLIC_DIR = 'android/app/src/main/assets/public'
 
-# Background color of the icon
-BG_COLOR = '#023489'
+# Background color of the icon (matches the logo's golden background)
+BG_COLOR = '#C99100'
 SPLASH_BG_COLOR = '#F8FAFC'
 
 ANDROID_MIPMAPS = [
@@ -32,11 +34,39 @@ SPLASH_SCREENS = [
     ('drawable-port-xxxhdpi/splash.png', 1280, 1920, 320),
 ]
 
-def run(cmd):
-    subprocess.run(cmd, shell=True, check=True)
+SUPERSAMPLE = 4
+
+
+def square(src, size):
+    return src.resize((size, size), Image.LANCZOS)
+
+
+def with_mask(img, draw_shape):
+    """Applies an anti-aliased alpha mask drawn by draw_shape(draw, big_size)."""
+    size = img.size[0]
+    big = size * SUPERSAMPLE
+    mask = Image.new('L', (big, big), 0)
+    draw_shape(ImageDraw.Draw(mask), big)
+    out = img.copy()
+    out.putalpha(mask.resize((size, size), Image.LANCZOS))
+    return out
+
+
+def rounded(img, radius_ratio):
+    def shape(draw, big):
+        draw.rounded_rectangle((0, 0, big - 1, big - 1), radius=int(big * radius_ratio), fill=255)
+    return with_mask(img, shape)
+
+
+def circle(img):
+    def shape(draw, big):
+        draw.ellipse((0, 0, big - 1, big - 1), fill=255)
+    return with_mask(img, shape)
+
 
 def generate():
     print(f'Starting asset generation from {SRC_IMAGE}...')
+    src = Image.open(SRC_IMAGE).convert('RGBA')
 
     # 1. Update ic_launcher_background.xml
     bg_xml_path = os.path.join(ANDROID_RES, 'values', 'ic_launcher_background.xml')
@@ -55,35 +85,21 @@ def generate():
         os.makedirs(folder, exist_ok=True)
         size = item['size']
         fg_size = item['fgSize']
-        radius = int(size * 0.2)
-        center = size // 2
 
         # 2a. Legacy square with rounded corners: ic_launcher.png
-        legacy_icon = os.path.join(folder, 'ic_launcher.png')
-        run(f'''
-            convert {SRC_IMAGE} -resize {size}x{size}^ -gravity center -extent {size}x{size} \
-            \\( +clone -alpha extract -draw "fill black polygon 0,0 0,{size} {size},{size} {size},0 fill white roundrectangle 0,0 {size},{size} {radius},{radius}" \\) \
-            -alpha off -compose CopyOpacity -composite {legacy_icon}
-        ''')
+        rounded(square(src, size), 0.2).save(os.path.join(folder, 'ic_launcher.png'))
 
         # 2b. Legacy round icon: ic_launcher_round.png
-        legacy_round = os.path.join(folder, 'ic_launcher_round.png')
-        run(f'''
-            convert {SRC_IMAGE} -resize {size}x{size}^ -gravity center -extent {size}x{size} \
-            \\( +clone -alpha extract -draw "fill black polygon 0,0 0,{size} {size},{size} {size},0 fill white circle {center},{center} {center},0" \\) \
-            -alpha off -compose CopyOpacity -composite {legacy_round}
-        ''')
+        circle(square(src, size)).save(os.path.join(folder, 'ic_launcher_round.png'))
 
         # 2c. Adaptive Foreground: ic_launcher_foreground.png
         # Adaptive icon safe area is inner 66% (72dp of 108dp).
         # We scale inner content to ~78% so logo is perfectly within the safe mask.
         inner_size = int(fg_size * 0.78)
-        fg_icon = os.path.join(folder, 'ic_launcher_foreground.png')
-        run(f'''
-            convert -size {fg_size}x{fg_size} "xc:{BG_COLOR}" \
-            \\( {SRC_IMAGE} -resize {inner_size}x{inner_size} \\) \
-            -gravity center -composite {fg_icon}
-        ''')
+        fg = Image.new('RGBA', (fg_size, fg_size), BG_COLOR)
+        offset = (fg_size - inner_size) // 2
+        fg.paste(square(src, inner_size), (offset, offset))
+        fg.save(os.path.join(folder, 'ic_launcher_foreground.png'))
         print(f'Generated {item["name"]} (legacy: {size}x{size}, fg: {fg_size}x{fg_size})')
 
     # 3. Generate Web and PWA icons
@@ -94,41 +110,29 @@ def generate():
         ('icon.png', 512),
     ]
     for filename, s in web_icons:
-        # PWA standard: square icon with soft rounded corners (20% radius)
-        rad = int(s * 0.18)
+        # PWA standard: square icon with soft rounded corners
         dest = os.path.join(PUBLIC_DIR, filename)
-        run(f'''
-            convert {SRC_IMAGE} -resize {s}x{s}^ -gravity center -extent {s}x{s} \
-            \\( +clone -alpha extract -draw "fill black polygon 0,0 0,{s} {s},{s} {s},0 fill white roundrectangle 0,0 {s},{s} {rad},{rad}" \\) \
-            -alpha off -compose CopyOpacity -composite {dest}
-        ''')
+        rounded(square(src, s), 0.18).save(dest)
         print(f'Generated {dest} ({s}x{s})')
 
         # Mirror to android/app/src/main/assets/public/
         if os.path.exists(ASSETS_PUBLIC_DIR):
-            mirror_dest = os.path.join(ASSETS_PUBLIC_DIR, filename)
-            run(f'cp {dest} {mirror_dest}')
+            shutil.copyfile(dest, os.path.join(ASSETS_PUBLIC_DIR, filename))
 
     # 4. Generate Splash screens
-    # Create a clean high-res 512x512 logo with rounded corners for splash composition
-    tmp_logo = '/tmp/splash_logo_512.png'
-    run(f'''
-        convert {SRC_IMAGE} -resize 512x512^ -gravity center -extent 512x512 \
-        \\( +clone -alpha extract -draw "fill black polygon 0,0 0,512 512,512 512,0 fill white roundrectangle 0,0 512,512 110,110" \\) \
-        -alpha off -compose CopyOpacity -composite {tmp_logo}
-    ''')
+    splash_logo = rounded(square(src, 512), 110 / 512)
 
     for path, w, h, icon_sz in SPLASH_SCREENS:
         full_path = os.path.join(ANDROID_RES, path)
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
-        run(f'''
-            convert -size {w}x{h} "xc:{SPLASH_BG_COLOR}" \
-            \\( {tmp_logo} -resize {icon_sz}x{icon_sz} \\) \
-            -gravity center -composite {full_path}
-        ''')
+        canvas = Image.new('RGBA', (w, h), SPLASH_BG_COLOR)
+        logo = splash_logo.resize((icon_sz, icon_sz), Image.LANCZOS)
+        canvas.alpha_composite(logo, ((w - icon_sz) // 2, (h - icon_sz) // 2))
+        canvas.convert('RGB').save(full_path)
         print(f'Generated splash: {path} ({w}x{h}, logo {icon_sz}px)')
 
     print('\nAll Android icons and splash screens successfully generated!')
+
 
 if __name__ == '__main__':
     generate()
