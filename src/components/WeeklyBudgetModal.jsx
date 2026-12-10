@@ -304,7 +304,7 @@ export default function WeeklyBudgetModal({
                   </p>
                 </div>
               </div>
-              {budgetState.recalcAvailable && (
+              {budgetState.mode === 'auto' && budgetState.recalcWeekly !== null && (
                 <Button
                   type="button"
                   onClick={() => onRecalculate?.()}

@@ -237,6 +237,28 @@ export default function WeeklyBudgetCard({
             </button>
           </div>
         )}
+
+      {/* Recalcular siempre disponible en automático cuando no hay otro aviso con su propio botón */}
+      {!isFinalized &&
+        budgetState.mode === 'auto' &&
+        budgetState.recalcWeekly !== null &&
+        !pendingRollover &&
+        !(hasOverspendAlert && budgetState.recalcAvailable && budgetState.recalcScope === 'future') &&
+        !(budgetState.recalcAvailable && !isOver && budgetState.recalcScope === 'current') && (
+          <div className="px-3.5 py-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2.5">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug min-w-0 tabular-nums">
+              Próximas semanas: <strong className="text-slate-700 dark:text-slate-200">{fmt(budgetState.nextWeeksBudget)}/sem</strong>
+            </p>
+            <button
+              type="button"
+              onClick={() => onRecalculate?.()}
+              className="min-h-[32px] px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Recalcular</span>
+            </button>
+          </div>
+        )}
     </motion.div>
   )
 }
